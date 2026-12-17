@@ -5567,9 +5567,17 @@
     } else if (d.loading && !d.items.length) {
       body = '<div class="dc-skel"><i></i><i></i><i></i></div>';
     } else if (!d.items.length) {
-      var words = d.scope === "mine" ? "还没发过" : d.scope === "voted" ? "还没投过票" : "广场还空着";
-      body = '<div class="empty"><span class="big-emoji">🗳️</span>' + words +
-        '<div class="empty-act" data-act="dcOpenForm">发第一条 ›</div></div>';
+      // 2026-12-18：把「广场还空着」这种干瘪文案换成正经引导，告诉新用户这里该干嘛
+      var words;
+      var act = '<div class="empty-act" data-act="dcOpenForm">发第一条 ›</div>';
+      if (d.scope === "mine") {
+        words = "还没发过决策。买不拿不准的东西，把金额和理由贴上来，让大家帮你拍板。";
+      } else if (d.scope === "voted") {
+        words = "还没投过票。挑一条别人发的，投下「花 / 忍 / 再看看」，帮人做个决定。";
+      } else {
+        words = "广场刚清干净。下一次拿不准「这笔钱要不要花」，就发上来让大家投个票；听劝省下的都会记进战绩。";
+      }
+      body = '<div class="empty"><span class="big-emoji">🗳️</span>' + words + act + "</div>";
     } else {
       body = d.items.map(decideCard).join("") +
         (d.hasMore ? '<div class="dc-more" data-act="dcMore">加载更多</div>' : "") +
