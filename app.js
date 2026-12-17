@@ -752,6 +752,10 @@
   function uid(p) {
     return (p || "e") + "_" + Date.now().toString(36) + Math.floor(Math.random() * 1000).toString(36);
   }
+  /* 2026-12-18 · Android 触感反馈（iOS 自动忽略）：记下、确认、长按给 8ms 短振 */
+  function vibrate(ms) {
+    try { if (navigator.vibrate) navigator.vibrate(ms || 8); } catch (e) {}
+  }
   /* ================= 线性图标（内联 SVG，白色描边） =================
      emoji 转白色剪影会糊成一团；钱往用的是单色线性图标，这里按同样思路内联 SVG。
      所有 path 都在 24×24 视口里，stroke 颜色/粗细由 CSS 控制。 */
@@ -1024,6 +1028,9 @@
         "</div>" +
       "</div>";
 
+    // 2026-12-18 · F3 快捷记账：账单页顶部插「常用」4 格 + 复记上笔
+    var qkHtml = viewQuickBook();
+
     var listHtml;
     if (s.list.length) {
       listHtml = groupEntries(s.list);
@@ -1052,7 +1059,7 @@
         "</div>"
       : "";
 
-    return head + pendingBar + chart + yearCard + listHtml;
+    return head + pendingBar + qkHtml + chart + yearCard + listHtml;
   }
 
   function groupEntries(list) {
@@ -1188,6 +1195,8 @@
       "</div>";
 
     return (
+      // 2026-12-18 · 底部 sheet 化：顶部加抓手（圆角 20 在 CSS entry-page .view 里）
+      '<div class="sheet-grab"></div>' +
       '<div class="topbar"><div><h1>' + (editing ? "改一笔" : "记一笔") + '</h1><div class="sub">随手记，不用想太多</div></div>' +
         '<div class="icon-btn" data-act="back">✕</div></div>' +
       '<div class="flow-tabs">' + tabs + "</div>" +
@@ -2175,6 +2184,288 @@
         "算的是数学，不是承诺：真实收益会上下起伏，还会被通胀吃掉一部分。</div>";
   }
 
+  /* ================= F1 · 分红日历（2026-12-18） =================
+     学理杏仁/雪球的「分红日历」。
+     数据 = 持仓 ∩ /dividends/{code} 接口返回的近 24 个月分红。
+     除权日用空心点（ex），派息日用实心点（pay）；点开看当日明细。
+     顶部一张卡：下一个派息日还有 N 天 · 预计 ¥xx */
+  var dcState = { month: "", data: {}, loading: false, err: "" };
+
+  function dcInit() {
+    if (!dcState.month) {
+      var d = new Date();
+      dcState.month = d.getFullYear() + "-" + pad(d.getMonth() + 1);
+    }
+  }
+
+  /* 拉所有持仓的分红，返回 { code: [{ex_date, pay_date, dps, shares, name}] } */
+  function dcLoadAll(cb) {
+    var hs = (db.holdings || []);
+    if (!hs.length) { cb({}); return; }
+    var keys = hs.map(function (h) { return h.code; });
+    Promise.all(keys.map(function (code) {
+      return apiFetch("/dividends/" + encodeURIComponent(code), {}).then(function (r) {
+        if (!r.ok) return { code: code, items: [] };
+        return { code: code, items: r.body || [] };
+      }).catch(function () { return { code: code, items: [] }; });
+    })).then(function (arr) {
+      var out = {};
+      arr.forEach(function (x) {
+        var hold = hs.filter(function (h) { return h.code === x.code; })[0];
+        var shares = hold ? Number(hold.shares) || 0 : 0;
+        var name = hold ? (hold.name || x.code) : x.code;
+        out[x.code] = (x.items || []).filter(function (d) {
+          return d.ex_date && Number(d.cash_div_pretax) > 0;
+        }).map(function (d) {
+          return {
+            ex_date: d.ex_date,
+            pay_date: d.pay_date || "",
+            dps: Number(d.cash_div_pretax) || 0,
+            shares: shares,
+            name: name,
+            amountCents: Math.round((Number(d.cash_div_pretax) || 0) * shares * 100)
+          };
+        });
+      });
+      cb(out);
+    });
+  }
+
+  function viewDividendCal(params) {
+    dcInit();
+    var month = (params && params.m) || dcState.month;
+    dcState.month = month;
+    var parts = month.split("-");
+    var year = Number(parts[0]);
+    var mIdx = Number(parts[1]) - 1;
+    var today = ymd(new Date());
+
+    // 月历：7 列，从当月 1 号开始
+    var first = new Date(year, mIdx, 1);
+    var startOffset = (first.getDay() + 6) % 7;  // 周一起
+    var daysInMonth = new Date(year, mIdx + 1, 0).getDate();
+    var cells = [];
+    for (var i = 0; i < startOffset; i++) cells.push({ out: true });
+    for (var d = 1; d <= daysInMonth; d++) {
+      var ymdStr = year + "-" + pad(mIdx + 1) + "-" + pad(d);
+      cells.push({ out: false, day: d, ymd: ymdStr });
+    }
+    // 补齐到 7 的倍数
+    while (cells.length % 7) cells.push({ out: true });
+
+    // 拉分红数据（异步）
+    if (!dcState.data[month]) {
+      dcState.loading = true;
+      dcState.err = "";
+      dcLoadAll(function (all) {
+        dcState.data[month] = all;
+        dcState.loading = false;
+        render();
+      });
+    }
+
+    // 当月所有分红行（合并）
+    var allDivs = [];
+    Object.keys(dcState.data[month] || {}).forEach(function (code) {
+      dcState.data[month][code].forEach(function (d) {
+        if (d.ex_date && d.ex_date.indexOf(month) === 0) allDivs.push(Object.assign({ code: code, type: "ex" }, d));
+        if (d.pay_date && d.pay_date.indexOf(month) === 0) allDivs.push(Object.assign({ code: code, type: "pay" }, d));
+      });
+    });
+
+    // 顶部 hero：找「下一个派息日」
+    var futureEx = [], futurePay = [];
+    Object.keys(dcState.data[month] || {}).forEach(function (code) {
+      dcState.data[month][code].forEach(function (d) {
+        if (d.ex_date && d.ex_date >= today) futureEx.push(d);
+        if (d.pay_date && d.pay_date >= today) futurePay.push(d);
+      });
+    });
+    futureEx.sort(function (a, b) { return a.ex_date < b.ex_date ? -1 : 1; });
+    futurePay.sort(function (a, b) { return a.pay_date < b.pay_date ? -1 : 1; });
+    var nextEx = futureEx[0], nextPay = futurePay[0];
+    function daysTo(dstr) {
+      if (!dstr) return null;
+      return Math.ceil((new Date(dstr + "T00:00:00") - new Date(today + "T00:00:00")) / 86400000);
+    }
+
+    var heroHtml = '<div class="dc-hero">' +
+      '<div class="label">下一个派息</div>';
+    if (nextPay) {
+      var d = daysTo(nextPay.pay_date);
+      heroHtml += '<div class="num">还有 ' + d + ' 天 · ¥' + money(nextPay.amountCents) + "</div>" +
+        '<div class="sub">' + esc(nextPay.name) + " · " + esc(nextPay.pay_date) + "</div>";
+    } else if (nextEx) {
+      var d2 = daysTo(nextEx.ex_date);
+      heroHtml += '<div class="num">还有 ' + d2 + " 天除权 · ¥" + money(nextEx.amountCents) + "</div>" +
+        '<div class="sub">' + esc(nextEx.name) + " · " + esc(nextEx.ex_date) + "</div>";
+    } else {
+      heroHtml += '<div class="num">本月无派息</div>' +
+        '<div class="sub">持仓里的股票这个月不派息</div>';
+    }
+    heroHtml += "</div>";
+
+    // 月历
+    var wd = ["一", "二", "三", "四", "五", "六", "日"].map(function (w) { return '<div class="wd">' + w + "</div>"; }).join("");
+    var gridHtml = '<div class="dc-grid">' + wd;
+    cells.forEach(function (c) {
+      if (c.out) { gridHtml += '<div class="dc-day out"></div>'; return; }
+      var todayCls = c.ymd === today ? " today" : "";
+      var divsToday = allDivs.filter(function (d) {
+        return (d.type === "ex" && d.ex_date === c.ymd) || (d.type === "pay" && d.pay_date === c.ymd);
+      });
+      var dots = divsToday.map(function (d) {
+        return '<span class="dot ' + (d.type === "ex" ? "ex" : "pay") + '"></span>';
+      }).join("");
+      gridHtml += '<div class="dc-day' + todayCls + '" data-act="dcPickDay" data-v="' + c.ymd + '">' +
+        '<span class="num">' + c.day + "</span>" +
+        (dots ? '<span class="dots">' + dots + "</span>" : "") +
+        "</div>";
+    });
+    gridHtml += "</div>";
+
+    // 列表：本月分红明细
+    var listHtml = "";
+    if (allDivs.length) {
+      listHtml = '<div class="dc-list">' + allDivs.map(function (d) {
+        return '<div class="list-row">' +
+          '<div class="nm">' + esc(d.name) + " · " + (d.type === "ex" ? "除权" : "派息") + "</div>" +
+          '<div class="meta">' + esc(d.code) + " · " + (d.type === "ex" ? esc(d.ex_date) : esc(d.pay_date)) +
+          " · 每股 " + d.dps.toFixed(3) + " × " + d.shares + " 股</div>" +
+          '<div class="amt">¥' + money(d.amountCents) + "</div>" +
+        "</div>";
+      }).join("") + "</div>";
+    } else if (dcState.loading) {
+      listHtml = '<div class="dc-list"><div class="list-row"><div class="nm">加载持仓分红…</div></div></div>';
+    }
+
+    var head = '<div class="topbar">' +
+      '<div class="icon-btn" data-act="back"></div><h1>分红日历</h1><div class="icon-btn"></div></div>';
+    var nav = '<div class="dc-nav">' +
+      '<span class="navh"><span data-act="dcPrevMonth">‹</span></div>' +
+      '<b>' + year + " 年 " + (mIdx + 1) + " 月</b>" +
+      '<span class="navh"><span data-act="dcNextMonth">›</span></span>' +
+    "</div>";
+    var legend = '<div class="dc-legend">' +
+      '<span class="leg"><span class="dot ex"></span>除权日</span>' +
+      '<span class="leg"><span class="dot pay"></span>派息日</span>' +
+    "</div>";
+
+    return '<div class="dc-wrap">' + head + heroHtml + nav + gridHtml + legend + listHtml + "</div>";
+  }
+
+  /* ================= F2 · 今年分红进度条（2026-12-18） =================
+     今年已到账 ÷ 全年预计。跟「股息覆盖率」并排别混。 */
+  function viewDivProgress(params) {
+    var year = (params && params.y) || String(new Date().getFullYear());
+    var today = ymd(new Date());
+
+    // 拉所有持仓分红，按当年 ex_date 切片
+    var hs = (db.holdings || []);
+    if (!hs.length) {
+      return '<div class="topbar"><div class="icon-btn" data-act="back"></div><h1>分红进度</h1><div class="icon-btn"></div></div>' +
+        '<div class="empty"><span class="big-emoji">📅</span>还没有持仓，先在投资页加一只。' +
+        '<div class="empty-act" data-act="goHoldings">去加持仓 ›</div></div>';
+    }
+
+    // 异步拉，先用空数据渲一版
+    if (!dcState.data[year]) {
+      dcLoadAll(function (all) {
+        dcState.data[year] = all;
+        render();
+      });
+    }
+
+    var done = [], todo = [];
+    Object.keys(dcState.data[year] || {}).forEach(function (code) {
+      dcState.data[year][code].forEach(function (d) {
+        if (!d.ex_date || d.ex_date.indexOf(year) !== 0) return;
+        var row = { code: code, name: d.name, exDate: d.ex_date, amountCents: d.amountCents, dps: d.dps, shares: d.shares };
+        if (d.ex_date <= today) done.push(row); else todo.push(row);
+      });
+    });
+    done.sort(function (a, b) { return a.exDate < b.exDate ? -1 : 1; });
+    todo.sort(function (a, b) { return a.exDate < b.exDate ? -1 : 1; });
+
+    var doneSum = done.reduce(function (a, b) { return a + b.amountCents; }, 0);
+    var total = doneSum + todo.reduce(function (a, b) { return a + b.amountCents; }, 0);
+    var pct = total > 0 ? (doneSum / total) * 100 : 0;
+
+    var head = '<div class="topbar">' +
+      '<div class="icon-btn" data-act="back"></div><h1>' + year + " 年分红进度</h1><div class="icon-btn"></div></div>";
+
+    var html = '<div class="dp-card">' +
+      '<div class="dp-cap"><span>今年已到账 ÷ 全年预计</span><span>' + pct.toFixed(0) + "%</span></div>" +
+      '<div class="dp-bar"><i style="width:' + pct.toFixed(0) + '%"></i></div>' +
+      '<div class="dp-num"><b>¥' + money(doneSum) + "</b> 已到账 / 共预计 <b>¥" + money(total) + "</b></div>" +
+      '<div class="dp-section"><h4>已除权 (' + done.length + ")</h4>" +
+        (done.length ? done.map(function (d) {
+          return '<div class="dp-row done"><span class="nm">' + esc(d.name) + " · " + esc(d.exDate) + "</span>" +
+            '<span class="amt">+¥' + money(d.amountCents) + "</span></div>";
+        }).join("") : '<div class="dp-row"><span class="nm">暂无</span></div>') +
+      "</div>" +
+      '<div class="dp-section"><h4>待除权 (' + todo.length + ")</h4>" +
+        (todo.length ? todo.map(function (d) {
+          return '<div class="dp-row todo"><span class="nm">' + esc(d.name) + " · " + esc(d.exDate) + "</span>" +
+            '<span class="amt">¥' + money(d.amountCents) + "</span></div>";
+        }).join("") : '<div class="dp-row"><span class="nm">暂无</span></div>') +
+      "</div>" +
+    "</div>";
+
+    return head + html;
+  }
+
+  /* ================= F3 · 快捷记账（2026-12-18） =================
+     首页「常用」4 格：最近 30 天最常用分类+账户+金额；点一下预填。
+     加「复记上笔」按钮。localStorage 即可。 */
+  function qkUsage() {
+    var cut = Date.now() - 30 * 86400000;
+    var out = [];
+    (db.entries || []).forEach(function (e) {
+      if (e.flow === "move") return;
+      if (!e.at || e.at < cut) return;
+      out.push(e);
+    });
+    // 按 tagId+walletId 聚合
+    var map = {};
+    out.forEach(function (e) {
+      var k = e.flow + "|" + e.tagId + "|" + e.walletId;
+      if (!map[k]) map[k] = { flow: e.flow, tagId: e.tagId, walletId: e.walletId, cents: e.cents, memo: e.memo, n: 0 };
+      map[k].n++;
+      // 取最近一笔金额
+      if (e.at > (map[k]._at || 0)) { map[k].cents = e.cents; map[k].memo = e.memo; map[k]._at = e.at; }
+    });
+    var list = Object.keys(map).map(function (k) { return map[k]; })
+      .sort(function (a, b) { return b.n - a.n; });
+    return list.slice(0, 4);
+  }
+
+  function qkLast() {
+    // 上一笔非转账
+    return (db.entries || []).filter(function (e) { return e.flow !== "move"; })[0];
+  }
+
+  function viewQuickBook(extraHead) {
+    var list = qkUsage();
+    if (!list.length) {
+      return '<div class="empty"><span class="big-emoji">⚡</span>最近 30 天还没记过账。' +
+        '先去记一笔，常用模板就会自动出现在这里。' +
+        '<div class="empty-act" data-act="goEntry">去记账 ›</div></div>';
+    }
+    return '<div class="qk-wrap">' +
+      '<div class="qk-cap"><span>常用（30 天）</span><span>点一下预填</span></div>' +
+      '<div class="qk-grid">' + list.map(function (t, i) {
+        var tag = tagById(t.tagId);
+        return '<div class="qk-cell" data-act="qkApply" data-v="' + i + '">' +
+          '<span class="ic">' + (tag ? tagIcon(tag) : "📝") + "</span>" +
+          '<span class="nm">' + esc(tag ? tag.name : "?") + "</span>" +
+          '<span class="amt">¥' + money(t.cents) + "</span>" +
+        "</div>";
+      }).join("") + "</div>" +
+      '<button class="qk-repeat" data-act="qkRepeatLast">复记上笔（¥' + money(qkLast() ? qkLast().cents : 0) + "）</button>" +
+    "</div>";
+  }
+
   /* ================= 视图：投资（钱生钱的家） =================
      把「持仓 / 分红复投测算 / 定投计划 / 选股」从账本视角里分出来：
      账本管"花了多少"，投资管"钱怎么生钱"。两件事混在一页，两边都看不清。 */
@@ -2226,6 +2517,11 @@
       '<div class="card ov-card"><div class="card-title">钱生钱</div>' +
         '<div class="list-row" data-act="goHoldings"><span>持仓明细</span>' +
           '<span class="hint">' + (hs.list.length ? hs.list.length + " 只 ›" : "还没有 ›") + "</span></div>" +
+        // 2026-12-18 · F1/F2 入口
+        '<div class="list-row" data-act="goDivCal"><span>分红日历</span>' +
+          '<span class="hint">除权 / 派息哪天到 ›</span></div>' +
+        '<div class="list-row" data-act="goDivProgress"><span>今年分红进度</span>' +
+          '<span class="hint">已到账 ÷ 全年预计 ›</span></div>' +
         '<div class="list-row" data-act="goPlan"><span>分红复投测算</span>' +
           '<span class="hint">按持仓算哪年能覆盖生活费 ›</span></div>' +
         '<div class="list-row" data-act="goPickStrategy" data-v="dividend"><span>找吃分红的</span>' +
@@ -6785,6 +7081,9 @@
     else if (r.view === "search") body = viewSearch();
     else if (r.view === "decide") body = viewDecide();
     else if (r.view === "auto") body = viewAuto();
+    // 2026-12-18 · F1 分红日历 / F2 分红进度（路由挂在 view 表里）
+    else if (r.view === "dividendcal") body = viewDividendCal(r.params);
+    else if (r.view === "divprogress") body = viewDivProgress(r.params);
     else if (r.view === "config") body = viewConfig();
     else body = viewBook();
 
@@ -7015,6 +7314,7 @@
       db.entries.unshift(payload);
       toast("记下了");
     }
+    vibrate(8);   // 2026-12-18 · Android 触感反馈
     save();
 
     /* 「再记」：留在记账页继续下一笔。
@@ -8139,6 +8439,47 @@
     else if (act === "goAutoRules") { location.hash = "#/autorules"; }
     else if (act === "goPick") { location.hash = "#/pick"; pickLoad(); }
     else if (act === "goCompound") { location.hash = "#/compound"; }
+    // 2026-12-18 · F1/F2 入口
+    else if (act === "goDivCal") { location.hash = "#/dividendcal"; }
+    else if (act === "goDivProgress") { location.hash = "#/divprogress"; }
+    // 分红日历翻月
+    else if (act === "dcPrevMonth") {
+      var p = dcState.month.split("-"); var pd = new Date(Number(p[0]), Number(p[1]) - 2, 1);
+      dcState.month = pd.getFullYear() + "-" + pad(pd.getMonth() + 1);
+      render();
+    }
+    else if (act === "dcNextMonth") {
+      var p2 = dcState.month.split("-"); var nd = new Date(Number(p2[0]), Number(p2[1]), 1);
+      dcState.month = nd.getFullYear() + "-" + pad(nd.getMonth() + 1);
+      render();
+    }
+    else if (act === "dcPickDay") { vibrate(8); }
+    // F3 · 快捷记账
+    else if (act === "qkApply") {
+      var idx = Number(el.getAttribute("data-v") || "0");
+      var t = qkUsage()[idx];
+      if (!t) return;
+      ui._loaded = false;
+      ui.flow = t.flow;
+      ui.tagId = t.tagId;
+      ui.walletId = t.walletId;
+      ui.draft = (t.cents / 100).toFixed(2);
+      ui.memo = t.memo || "";
+      vibrate(8);
+      location.hash = "#/entry";
+    }
+    else if (act === "qkRepeatLast") {
+      var last = qkLast();
+      if (!last) { toast("还没有可复记的账"); return; }
+      ui._loaded = false;
+      ui.flow = last.flow;
+      ui.tagId = last.tagId;
+      ui.walletId = last.walletId;
+      ui.draft = (last.cents / 100).toFixed(2);
+      ui.memo = last.memo || "";
+      vibrate(8);
+      location.hash = "#/entry";
+    }
     else if (act === "cpSet") {
       var ck = el.getAttribute("data-k") || "";
       var cv = Number(el.getAttribute("data-v")) || 0;
