@@ -1,23 +1,76 @@
 /* ============================================================
-   长流 · 样式表
-   单文件手机端优先 + 新拟海天蓝 + 本地优先的克制视觉。
-   文字对比度按 WCAG AA 4.5:1 校准。
+   长流 · 设计系统（唯一真源）
+   ------------------------------------------------------------
+   2026-12-18 起按 Apple HIG（Clarity / Deference / Depth）整理。
+   改颜色 / 圆角 / 字号 / 间距，都在 :root 这里改，别散到下面各模块里。
+
+   字号只留 4 档（fs-title / fs-body / fs-caption / fs-foot）；
+   字重只留 2 档（600 / 700）。
+   圆角：卡片 --r-block: 16px（原 14px）、胶囊 --r-pill、底部 sheet --r-sheet: 20px。
+   主色 --accent 只给主按钮 / 当前选中；其余一律中灰（Apple 的 deference）。
    ============================================================ */
 :root {
+  /* 文字 · 对比度按 WCAG AA 4.5:1 校准过 */
   --ink: #0e0e10;
-  /* 文字对比度都按 WCAG AA 4.5:1 校准过：ink-2 与 ink-3 都在 4.5:1 以上 */
   --ink-2: #4a4a54;
   --ink-3: #767680;
+
+  /* 表面 */
   --surface: #EFF7FB;
   --paper: #ffffff;
   --paper-2: #fafafb;
   --line: #E4EFF5;
+
+  /* 主色（一屏一主色）：只给主按钮 / 当前选中 */
   --accent: #1E6E96;
+  --accent-soft: rgba(30, 110, 150, 0.10);
+
+  /* 语义色 */
   --pos: #1e7a58;
   --neg: #c0453c;
-  --pad: 22px;
-  --r-block: 14px;
+
+  /* 字号 4 档 */
+  --fs-title: 22px;
+  --fs-body: 16px;
+  --fs-caption: 13px;
+  --fs-foot: 11px;
+
+  /* 圆角 */
+  --r-block: 16px;   /* 卡片圆角 14→16 */
   --r-pill: 999px;
+  --r-sheet: 20px;   /* 底部 sheet 顶部圆角 */
+
+  /* 间距 */
+  --pad: 22px;        /* 页面左右外边距，保留 */
+  --gap-inset: 12px;  /* inset grouped 卡片内边距 */
+  --gap-card: 8px;    /* 卡间 */
+
+  /* 可点区 */
+  --tap-min: 44px;
+
+  /* 阴影（Depth） */
+  --shadow-sheet: 0 -8px 24px rgba(14, 14, 16, 0.08);
+  --shadow-fab: 0 6px 16px rgba(30, 110, 150, 0.28);
+}
+
+/* 深色模式：系统切 dark 时整体换皮（浅色 token 全量翻转） */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ink: #f2f2f5;
+    --ink-2: #c2c2cb;
+    --ink-3: #8a8a94;
+    --surface: #0e1620;
+    --paper: #13171d;
+    --paper-2: #1a1f26;
+    --line: #2a313c;
+    /* 深色下 accent 变亮一档（HIG 要求浅色背景上深色、深色背景上更亮） */
+    --accent: #5EB2DB;
+    --accent-soft: rgba(94, 178, 219, 0.16);
+    --pos: #4cc08a;
+    --neg: #e57373;
+    --shadow-sheet: 0 -8px 24px rgba(0, 0, 0, 0.5);
+    --shadow-fab: 0 6px 16px rgba(94, 178, 219, 0.32);
+  }
 }
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -30,11 +83,33 @@ html, body {
   font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "HarmonyOS Sans SC",
     "MiSans", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC",
     "Noto Sans CJK SC", system-ui, sans-serif;
-  font-size: 16px;
+  font-size: var(--fs-body);
   line-height: 1.5;
   -webkit-font-smoothing: auto;
   text-rendering: optimizeLegibility;
+  /* 2026-12-18：全量开 tabular-nums，所有金额数字对齐 */
+  font-variant-numeric: tabular-nums;
   font-feature-settings: "tnum" 1;
+}
+
+/* 全量兜底：所有金额类数字一律 tabular-nums，避免新写模块忘加 */
+.money, .big, .amount-display .num, .delta b, .hrow .mv, .hrow .pnl,
+.ov-card .plan-bar ~ *, .bar-col em, .xl em, .xl b,
+.dc-num, .dc-day-num, .dcc-amt, .amt, .ycell b,
+.dcc-row .right, .navh span, .stat-meta, .dc-row .meta span,
+.entry .amt, .entry .body .title { font-variant-numeric: tabular-nums; }
+
+/* 可点区兜底：所有 data-act / data-v 元素最小 44px */
+[data-act], [data-v] { min-height: var(--tap-min); }
+
+/* 动效降级：系统开「减少动效」，所有过渡动画一次性关掉 */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 .phone {
@@ -56,6 +131,13 @@ html, body {
   justify-content: space-between;
   height: 66px;
   padding: 0 var(--pad);
+  /* 2026-12-18：顶栏半透明 + blur(20px) 半透明毛玻璃 */
+  background: color-mix(in srgb, var(--paper) 82%, transparent);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  position: sticky;
+  top: 0;
+  z-index: 30;
 }
 .topbar h1 {
   margin: 0;
@@ -1124,8 +1206,10 @@ html, body {
   width: 390px;
   max-width: 100vw;
   height: 64px;
-  background: rgba(255, 255, 255, 0.94);
-  backdrop-filter: blur(14px);
+  /* 2026-12-18：blur(14px) → blur(20px)，透明底 */
+  background: color-mix(in srgb, var(--paper) 78%, transparent);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
   border-top: 1.5px solid var(--line);
   display: flex;
   z-index: 40;
@@ -4299,3 +4383,257 @@ html, body { overscroll-behavior-y: contain; }
   font-size: 13px;
   color: var(--muted);
 }
+
+/* ============================================================
+   2026-12-18 · Apple HIG 增补
+   · 记一笔底部 sheet（圆角 20 + 顶部抓手）
+   · F1 分红日历
+   · F2 今年分红进度条
+   · F3 快捷记账（常用模板 + 复记上笔）
+   ============================================================ */
+
+/* ---------- 记一笔 · 底部 sheet ---------- */
+.entry-page { background: var(--surface); }
+.entry-page .view {
+  border-top-left-radius: var(--r-sheet);
+  border-top-right-radius: var(--r-sheet);
+  box-shadow: var(--shadow-sheet);
+  padding-top: 6px;
+}
+.entry-page .sheet-grab {
+  width: 38px;
+  height: 5px;
+  border-radius: 3px;
+  background: var(--ink-3);
+  opacity: 0.45;
+  margin: 0 auto 6px;
+}
+.entry-page .topbar {
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  position: static;
+}
+
+/* ---------- F1 · 分红日历 ---------- */
+.dc-wrap { padding: 0 0 148px; }
+.dc-hero {
+  margin: 0 var(--pad) 12px;
+  padding: 16px 18px;
+  background: var(--paper);
+  border-radius: var(--r-block);
+  border: 1px solid var(--line);
+}
+.dc-hero .label { font-size: var(--fs-foot); color: var(--ink-3); }
+.dc-hero .num {
+  font-size: 28px;
+  font-weight: 700;
+  margin-top: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.dc-hero .sub { margin-top: 4px; font-size: var(--fs-caption); color: var(--ink-2); }
+
+.dc-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px var(--pad) 12px;
+}
+.dc-nav b { font-size: 18px; font-weight: 700; }
+.dc-nav .navh { display: flex; gap: 4px; align-items: center; }
+.dc-nav .navh span {
+  min-width: var(--tap-min);
+  height: var(--tap-min);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 20px;
+  color: var(--ink-2);
+}
+
+.dc-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 4px;
+  margin: 0 var(--pad);
+}
+.dc-grid .wd {
+  font-size: var(--fs-foot);
+  color: var(--ink-3);
+  text-align: center;
+  padding: 6px 0;
+  font-weight: 600;
+}
+.dc-day {
+  min-height: 46px;
+  border-radius: 10px;
+  padding: 4px 6px;
+  background: var(--paper-2);
+  position: relative;
+  font-size: var(--fs-caption);
+  color: var(--ink-2);
+}
+.dc-day.out { background: transparent; opacity: 0.35; }
+.dc-day.today { background: var(--accent-soft); color: var(--accent); font-weight: 700; }
+.dc-day .num { display: block; }
+.dc-day .dots {
+  position: absolute;
+  bottom: 4px;
+  left: 0; right: 0;
+  display: flex;
+  justify-content: center;
+  gap: 3px;
+}
+.dc-day .dot {
+  width: 6px; height: 6px;
+  border-radius: 50%;
+  display: inline-block;
+}
+.dc-day .dot.ex { background: transparent; border: 1.5px solid var(--accent); }
+.dc-day .dot.pay { background: var(--accent); }
+
+.dc-legend {
+  display: flex;
+  gap: 14px;
+  padding: 12px var(--pad) 0;
+  font-size: var(--fs-caption);
+  color: var(--ink-3);
+}
+.dc-legend .leg { display: inline-flex; align-items: center; gap: 5px; }
+
+.dc-list {
+  margin: 12px var(--pad) 0;
+  background: var(--paper);
+  border-radius: var(--r-block);
+  border: 1px solid var(--line);
+  overflow: hidden;
+}
+.dc-list .list-row { padding: 12px 14px; border-bottom: 1px solid var(--line); }
+.dc-list .list-row:last-child { border-bottom: 0; }
+.dc-list .nm { font-weight: 600; }
+.dc-list .meta { color: var(--ink-3); font-size: var(--fs-caption); margin-top: 2px; }
+.dc-list .amt { font-weight: 700; font-variant-numeric: tabular-nums; }
+
+/* ---------- F2 · 今年分红进度条 ---------- */
+.dp-card {
+  margin: 0 var(--pad) 12px;
+  padding: 16px 18px;
+  background: var(--paper);
+  border-radius: var(--r-block);
+  border: 1px solid var(--line);
+}
+.dp-card .dp-cap {
+  display: flex;
+  justify-content: space-between;
+  font-size: var(--fs-caption);
+  color: var(--ink-3);
+  margin-bottom: 8px;
+}
+.dp-card .dp-bar {
+  height: 10px;
+  background: var(--line);
+  border-radius: var(--r-pill);
+  overflow: hidden;
+}
+.dp-card .dp-bar i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  border-radius: var(--r-pill);
+  transition: width 0.3s;
+}
+.dp-card .dp-num {
+  margin-top: 8px;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.dp-card .dp-num b { font-weight: 700; }
+.dp-card .dp-section { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 10px; }
+.dp-card .dp-section h4 {
+  margin: 0 0 6px;
+  font-size: var(--fs-caption);
+  color: var(--ink-3);
+  font-weight: 600;
+}
+.dp-card .dp-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 6px 0;
+  font-size: var(--fs-caption);
+}
+.dp-card .dp-row .nm { color: var(--ink); }
+.dp-card .dp-row .amt { font-variant-numeric: tabular-nums; font-weight: 600; }
+.dp-card .dp-row.done .amt { color: var(--pos); }
+.dp-card .dp-row.todo .amt { color: var(--ink-2); }
+
+/* ---------- F3 · 快捷记账（常用模板） ---------- */
+.qk-wrap {
+  margin: 0 var(--pad) 12px;
+  padding: 12px 14px;
+  background: var(--paper);
+  border-radius: var(--r-block);
+  border: 1px solid var(--line);
+}
+.qk-wrap .qk-cap {
+  font-size: var(--fs-caption);
+  color: var(--ink-3);
+  margin-bottom: 8px;
+  display: flex;
+  justify-content: space-between;
+}
+.qk-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+}
+.qk-cell {
+  min-height: var(--tap-min);
+  border-radius: 10px;
+  background: var(--paper-2);
+  padding: 8px 4px;
+  text-align: center;
+  cursor: pointer;
+}
+.qk-cell .ic { font-size: 18px; display: block; }
+.qk-cell .nm {
+  font-size: var(--fs-foot);
+  color: var(--ink-2);
+  margin-top: 2px;
+  display: block;
+}
+.qk-cell .amt {
+  font-size: var(--fs-caption);
+  font-weight: 700;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.qk-repeat {
+  margin-top: 8px;
+  width: 100%;
+  min-height: var(--tap-min);
+  border-radius: var(--r-pill);
+  border: 1px solid var(--line);
+  background: var(--paper-2);
+  color: var(--ink);
+  font-size: var(--fs-caption);
+  font-weight: 600;
+  cursor: pointer;
+}
+.qk-repeat:active { opacity: 0.6; }
+
+/* 空态（HIG：图标 + 一句引导 + 一个主按钮） */
+.empty .big-emoji { font-size: 40px; display: block; margin-bottom: 8px; }
+.empty-act {
+  margin-top: 10px;
+  display: inline-block;
+  min-height: var(--tap-min);
+  line-height: var(--tap-min);
+  padding: 0 22px;
+  border-radius: var(--r-pill);
+  background: var(--accent);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 600;
+}
+
