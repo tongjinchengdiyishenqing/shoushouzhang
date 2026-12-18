@@ -1059,7 +1059,18 @@
         "</div>"
       : "";
 
-    return head + pendingBar + qkHtml + chart + yearCard + listHtml;
+    // 2026-12-19 · C4 除权派息提醒条（在 pendingBar 上方）
+    var divHintHtml = renderDividendHint();
+
+    // 2026-12-19 · D1/B1/A5 入口卡：账单页顶部加一排「日历/预算/周期」快捷入口
+    var navRowHtml = '<div class="qk-wrap"><div class="qk-grid">' +
+      '<div class="qk-cell" data-act="goCalendar"><span class="ic">📅</span><span class="nm">收支日历</span></div>' +
+      '<div class="qk-cell" data-act="goBudget"><span class="ic">🎯</span><span class="nm">预算</span></div>' +
+      '<div class="qk-cell" data-act="goRecur"><span class="ic">🔁</span><span class="nm">周期记账</span></div>' +
+      '<div class="qk-cell" data-act="goEntry"><span class="ic">➕</span><span class="nm">记一笔</span></div>' +
+    "</div></div>";
+
+    return head + divHintHtml + navRowHtml + pendingBar + qkHtml + chart + yearCard + listHtml;
   }
 
   function groupEntries(list) {
@@ -1116,6 +1127,27 @@
       ui.memo = editing.memo || "";
       ui.draft = (editing.cents / 100).toFixed(2);
       ui._loaded = true;
+    }
+    // 2026-12-19 · A2 深链预填：#/entry?amount=123&cat=t_xxx&in=1&remark=…
+    // 场景：别的 App / 快捷方式 / PWA shortcut 一键跳到这里并预填好，用户只需点「记下」
+    if (!editing && params && params._deepApplied !== true) {
+      if (params.amount) {
+        var amt = parseFloat(params.amount);
+        if (isFinite(amt) && amt > 0) ui.draft = amt.toFixed(2);
+      }
+      if (params.cat) {
+        var t = db.tags.filter(function (x) { return x.id === params.cat; })[0];
+        if (t) { ui.tagId = t.id; ui.flow = t.flow; }
+      }
+      if (params.flow === "in" || params.flow === "out" || params.flow === "move") {
+        ui.flow = params.flow;
+      }
+      if (params.remark) ui.memo = String(params.remark);
+      if (params.wallet) {
+        var w = db.wallets.filter(function (x) { return x.id === params.wallet; })[0];
+        if (w) ui.walletId = w.id;
+      }
+      params._deepApplied = true;   // 防止 render() 反复跑重复套
     }
 
     // 选中的账户/分类可能被删掉了：落到第一个可用的，否则这笔会记到不存在的账户上，钱凭空消失
@@ -1208,16 +1240,20 @@
   function keypad(editing) {
     // 学钱往：编辑态左下角直接是「删除」，不再额外占一行；
     // 创建态给一个「再记」，连续记多笔不用反复进出
+    // 2026-12-19 · A1：数字键盘上方加一行运算符（+ - × ÷），支持表达式
     var rows = [
+      ["op+", "op-", "op*", "op/"],   // 表达式运算行（新加）
       ["7", "8", "9", "⌫"],
       ["4", "5", "6", "清空"],
       ["1", "2", "3", "."]
     ];
     var html = "";
-    rows.forEach(function (row) {
+    rows.forEach(function (row, ri) {
       row.forEach(function (k) {
         var fn = k === "⌫" || k === "清空";
-        html += '<div class="key ' + (fn ? "fn" : "") + '" data-act="key" data-v="' + k + '">' + k + "</div>";
+        // 运算符键显示成 + - × ÷（内部用 op+ op- 等）
+        var label = k === "op+" ? "+" : k === "op-" ? "−" : k === "op*" ? "×" : k === "op/" ? "÷" : k;
+        html += '<div class="key ' + (fn ? "fn" : (ri === 0 ? "op" : "")) + '" data-act="key" data-v="' + k + '">' + label + "</div>";
       });
     });
     if (editing) {
@@ -2354,6 +2390,295 @@
     return '<div class="dc-wrap">' + head + heroHtml + nav + gridHtml + legend + listHtml + "</div>";
   }
 
+  /* ================= D1 · 收支日历（2026-12-19） =================
+     跟 F1 分红日历同一套月历组件。
+     每天：当日净额（支出红/收入绿/无则淡灰点）。
+     点一天：看当天明细。 */
+  var calState = { month: "" };
+
+  function calInit() {
+    if (!calState.month) {
+      var d = new Date();
+      calState.month = d.getFullYear() + "-" + pad(d.getMonth() + 1);
+    }
+  }
+
+  function calDayAgg(ymd) {
+    // 当天所有 entry 的 out/in 净额
+    var outSum = 0, inSum = 0;
+    (db.entries || []).forEach(function (e) {
+      if (e.day !== ymd) return;
+      if (e.flow === "out") outSum += e.cents || 0;
+      else if (e.flow === "in") inSum += e.cents || 0;
+    });
+    return { outSum: outSum, inSum: inSum, net: inSum - outSum };
+  }
+
+  function viewCalendar(params) {
+    calInit();
+    var month = (params && params.m) || calState.month;
+    calState.month = month;
+    var parts = month.split("-");
+    var year = Number(parts[0]);
+    var mIdx = Number(parts[1]) - 1;
+    var today = ymd(new Date());
+    var pickDay = (params && params.d) || "";
+
+    // 月历
+    var first = new Date(year, mIdx, 1);
+    var startOffset = (first.getDay() + 6) % 7;
+    var daysInMonth = new Date(year, mIdx + 1, 0).getDate();
+    var cells = [];
+    for (var i = 0; i < startOffset; i++) cells.push({ out: true });
+    for (var d = 1; d <= daysInMonth; d++) {
+      cells.push({ out: false, day: d, ymd: year + "-" + pad(mIdx + 1) + "-" + pad(d) });
+    }
+    while (cells.length % 7) cells.push({ out: true });
+
+    var wd = ["一", "二", "三", "四", "五", "六", "日"].map(function (w) { return '<div class="wd">' + w + "</div>"; }).join("");
+    var gridHtml = '<div class="dc-grid">' + wd;
+    cells.forEach(function (c) {
+      if (c.out) { gridHtml += '<div class="dc-day out"></div>'; return; }
+      var todayCls = c.ymd === today ? " today" : "";
+      var pickCls = c.ymd === pickDay ? " picked" : "";
+      var agg = calDayAgg(c.ymd);
+      var dotCls = agg.net > 0 ? "pay" : agg.net < 0 ? "ex" : "";
+      var dot = dotCls ? '<span class="dot ' + dotCls + '"></span>' : "";
+      // 当日净显示（小数字）
+      var numShow = "";
+      if (agg.outSum > 0 || agg.inSum > 0) {
+        numShow = '<span class="dnum ' + (agg.net > 0 ? "in" : "out") + '">' +
+          (agg.net > 0 ? "+" : "-") + money(Math.abs(agg.net)) + "</span>";
+      }
+      gridHtml += '<div class="dc-day' + todayCls + pickCls + '" data-act="calPickDay" data-v="' + c.ymd + '">' +
+        '<span class="num">' + c.day + "</span>" +
+        (numShow ? '<span class="dline">' + numShow + "</span>" : "") +
+        (dot ? '<span class="dots">' + dot + "</span>" : "") +
+      "</div>";
+    });
+    gridHtml += "</div>";
+
+    // 当天明细（如果 pickDay）
+    var detailHtml = "";
+    if (pickDay) {
+      var rows = (db.entries || []).filter(function (e) { return e.day === pickDay; });
+      detailHtml = '<div class="dc-list">' +
+        '<div class="list-row"><div class="nm">' + pickDay + " · " + rows.length + " 笔</div>" +
+        '<div class="meta">点别的日子切换</div></div>';
+      rows.forEach(function (e) {
+        var t = tagById(e.tagId) || { name: "?" };
+        detailHtml += '<div class="list-row">' +
+          '<div class="nm">' + esc(t.name) + (e.memo ? " · " + esc(e.memo) : "") + "</div>" +
+          '<div class="meta">' + esc(e.walletId) + "</div>" +
+          '<div class="amt ' + (e.flow === "in" ? "in" : "out") + '">' +
+          (e.flow === "in" ? "+" : "-") + money(e.cents) + "</div>" +
+        "</div>";
+      });
+      detailHtml += "</div>";
+    }
+
+    var head = '<div class="topbar">' +
+      '<div class="icon-btn" data-act="back"></div><h1>收支日历</h1><div class="icon-btn"></div></div>';
+    var nav = '<div class="dc-nav">' +
+      '<span class="navh"><span data-act="calPrevMonth">‹</span></div>' +
+      '<b>' + year + " 年 " + (mIdx + 1) + " 月</b>" +
+      '<span class="navh"><span data-act="calNextMonth">›</span></span>' +
+    "</div>";
+    var legend = '<div class="dc-legend">' +
+      '<span class="leg"><span class="dot pay"></span>收入日（净正）</span>' +
+      '<span class="leg"><span class="dot ex"></span>支出日（净负）</span>' +
+    "</div>";
+
+    return '<div class="dc-wrap">' + head + nav + gridHtml + legend + detailHtml + "</div>";
+  }
+
+  /* ================= B1 · 预算（2026-12-19） =================
+     月总预算 + 分类预算（localStorage 存）
+     YNAB「给每一块钱派活」：收入 − 已分配 = 待分配
+     显示：本月已花 / 预算 / 还剩 / 日均可用 */
+  function loadBudget() {
+    try {
+      var b = JSON.parse(localStorage.getItem("budget_v1") || "{}");
+      if (!b.month) b.month = {};
+      if (!b.cat) b.cat = {};
+      return b;
+    } catch (e) { return { month: {}, cat: {} }; }
+  }
+  function saveBudget(b) { localStorage.setItem("budget_v1", JSON.stringify(b)); }
+
+  function viewBudget(params) {
+    var b = loadBudget();
+    var month = (params && params.m) || (new Date().getFullYear() + "-" + pad(new Date().getMonth() + 1));
+    var monthNum = b.month[month] || 0;   // 月总预算（分）
+
+    // 本月已花（按 out 算）
+    var monthIn = 0, monthOut = 0;
+    (db.entries || []).forEach(function (e) {
+      if (e.day && e.day.indexOf(month) === 0) {
+        if (e.flow === "out") monthOut += e.cents || 0;
+        else if (e.flow === "in") monthIn += e.cents || 0;
+      }
+    });
+
+    // 分类已花（按 tagId 聚合）
+    var catSpent = {};
+    (db.entries || []).forEach(function (e) {
+      if (e.day && e.day.indexOf(month) === 0 && e.flow === "out") {
+        catSpent[e.tagId] = (catSpent[e.tagId] || 0) + e.cents;
+      }
+    });
+
+    // YNAB「待分配」
+    var allocated = Object.keys(b.cat).reduce(function (a, k) { return a + (b.cat[k] || 0); }, 0);
+    var toAllocate = monthIn - allocated;
+
+    // 日均可用
+    var daysInMonth = new Date(Number(month.split("-")[0]), Number(month.split("-")[1]), 0).getDate();
+    var today = new Date();
+    var isCurMonth = today.getFullYear() === Number(month.split("-")[0]) && (today.getMonth() + 1) === Number(month.split("-")[1]);
+    var dayOfMonth = isCurMonth ? today.getDate() : daysInMonth;
+    var daysLeft = Math.max(1, daysInMonth - dayOfMonth + 1);
+    var remain = Math.max(0, monthNum - monthOut);
+    var daily = Math.floor(remain / daysLeft);
+
+    var head = '<div class="topbar">' +
+      '<div class="icon-btn" data-act="back"></div><h1>预算 · ' + month + "</h1><div class=\"icon-btn\"></div></div>";
+
+    // 月总预算卡
+    var pct = monthNum > 0 ? Math.min(100, (monthOut / monthNum) * 100) : 0;
+    var monthCard = '<div class="dp-card">' +
+      '<div class="dp-cap"><span>本月总预算</span><span><b>¥' + money(monthNum) + "</b></span></div>" +
+      '<div class="dp-bar"><i style="width:' + pct + '%"></i></div>' +
+      '<div class="dp-num">已花 <b>¥' + money(monthOut) + "</b> · 还剩 <b>¥" + money(remain) + "</b>" +
+      " · 日均可用 <b>¥" + money(daily) + " / 天</b></div>" +
+      '<div class="dp-section"><h4>「给每一块钱派活」</h4>' +
+      '<div class="dp-row"><span class="nm">本月收入</span><span class="amt">¥' + money(monthIn) + "</span></div>" +
+      '<div class="dp-row"><span class="nm">已分配到分类</span><span class="amt">¥' + money(allocated) + "</span></div>" +
+      '<div class="dp-row ' + (toAllocate >= 0 ? "done" : "todo") + '"><span class="nm">待分配（还没派活的钱）</span><span class="amt">¥' + money(toAllocate) + "</span></div>" +
+      "</div>" +
+      '<div class="dp-section"><h4>设月预算</h4>' +
+      '<input type="text" class="budget-input" data-act="budgetMonth" placeholder="输入金额（元）">' +
+      "</div>" +
+    "</div>";
+
+    // 分类预算列表
+    var catRows = "";
+    var outTags = db.tags.filter(function (t) { return t.flow === "out"; });
+    outTags.forEach(function (t) {
+      var budget = b.cat[t.id] || 0;
+      var spent = catSpent[t.id] || 0;
+      var pct2 = budget > 0 ? Math.min(100, (spent / budget) * 100) : 0;
+      var over = budget > 0 && spent > budget;
+      catRows += '<div class="dp-row ' + (over ? "todo" : "") + '">' +
+        '<span class="nm">' + esc(t.name) + " · " + money(spent) + " / " + money(budget) + "</span>" +
+        '<span class="amt">' + (budget > 0 ? pct2.toFixed(0) + "%" : "—") + "</span>" +
+      "</div>";
+    });
+
+    var catCard = '<div class="dp-card">' +
+      '<div class="dp-section"><h4>分类预算</h4>' + catRows + "</div>" +
+    "</div>";
+
+    return head + monthCard + catCard;
+  }
+
+  /* ================= A5 · 周期记账（2026-12-19） =================
+     每月/每周自动生成「待确认」一条，点确认才入账。
+     存 localStorage，到日子自动在账单页 pendingBar 生成。
+     幂等：同一天不重复生成。 */
+  function loadRecurs() {
+    try { return JSON.parse(localStorage.getItem("recur_v1") || "[]"); } catch (e) { return []; }
+  }
+  function saveRecurs(l) { localStorage.setItem("recur_v1", JSON.stringify(l)); }
+
+  // 算今天该生成几条待确认（按月/周）
+  function recursDueToday() {
+    var today = ymd(new Date());
+    var out = [];
+    (loadRecurs() || []).forEach(function (r) {
+      if (r.endDate && r.endDate < today) return;   // 已结束
+      if (r.startDate && r.startDate > today) return;
+      // 幂等：今天已生成过就跳过
+      if (r._done && r._done.indexOf(today) >= 0) return;
+      if (r.freq === "monthly") {
+        // 每月 r.day 号
+        var dayOfMonth = Number(today.split("-")[2]);
+        if (dayOfMonth === Number(r.day)) out.push(r);
+      } else if (r.freq === "weekly") {
+        // 每周 r.wday（0=周日 ~ 6=周六）
+        var wd = new Date().getDay();
+        if (wd === Number(r.wday)) out.push(r);
+      }
+    });
+    return out;
+  }
+
+  function viewRecur(params) {
+    var list = loadRecurs() || [];
+    var head = '<div class="topbar">' +
+      '<div class="icon-btn" data-act="back"></div><h1>周期记账</h1>' +
+      '<div class="icon-btn" data-act="recurNew">＋</div></div>';
+
+    if (!list.length) {
+      return head + '<div class="empty"><span class="big-emoji">🔁</span>还没有周期记账。' +
+        '房租、订阅、月供这类每月固定的，设一条后每月自动提醒。' +
+        '<div class="empty-act" data-act="recurNew">新建一条 ›</div></div>';
+    }
+
+    var rows = list.map(function (r) {
+      var t = tagById(r.tagId) || { name: "?" };
+      return '<div class="dc-list">' +
+        '<div class="list-row">' +
+          '<div class="nm">' + esc(t.name) + " · ¥" + money(r.cents) + "</div>" +
+          '<div class="meta">' + (r.freq === "monthly" ? "每月 " + r.day + " 号" : "每周周" + "日一二三四五六".charAt(r.wday)) +
+            (r.startDate ? " · 从 " + r.startDate : "") +
+            (r.endDate ? " 到 " + r.endDate : "") + "</div>" +
+          '<div class="amt">id=' + r.id + "</div>" +
+        "</div>" +
+        '<div class="list-row">' +
+          '<div class="nm" data-act="recurDel" data-v="' + r.id + '">🗑 删除</div>' +
+        "</div>" +
+      "</div>";
+    }).join("");
+
+    return head + rows;
+  }
+
+  /* ================= C4 · 除权派息提醒（2026-12-19） =================
+     持仓里 ex_date 前 3 天 / pay_date 当天，首页放一条提示条 */
+  function renderDividendHint() {
+    // 在 db.holdings 里查；数据从 /dividends/{code} 拉（复用 dcLoadAll 的缓存）
+    // 这里只在 dcState.data 已有缓存时渲染，避免阻塞
+    if (!dcState.data || !Object.keys(dcState.data).length) return "";
+    var today = ymd(new Date());
+    var hints = [];
+    Object.keys(dcState.data).forEach(function (code) {
+      (dcState.data[code] || []).forEach(function (d) {
+        if (!d.ex_date) return;
+        var diff = Math.ceil((new Date(d.ex_date + "T00:00:00") - new Date(today + "T00:00:00")) / 86400000);
+        if (diff >= 0 && diff <= 3) {
+          hints.push({
+            type: "ex",
+            days: diff,
+            name: d.name,
+            date: d.ex_date,
+            amt: d.amountCents
+          });
+        }
+        if (d.pay_date && d.pay_date === today) {
+          hints.push({ type: "pay", days: 0, name: d.name, date: d.pay_date, amt: d.amountCents });
+        }
+      });
+    });
+    if (!hints.length) return "";
+    return '<div class="div-hint">' + hints.slice(0, 3).map(function (h) {
+      return '<div class="div-hint-row">' +
+        (h.type === "pay" ? "💰 今天到账" : "📅 " + h.days + " 天后除权") +
+        " · " + esc(h.name) + " · ¥" + money(h.amt) +
+      "</div>";
+    }).join("") + "</div>";
+  }
+
   /* ================= F2 · 今年分红进度条（2026-12-18） =================
      今年已到账 ÷ 全年预计。跟「股息覆盖率」并排别混。 */
   function viewDivProgress(params) {
@@ -2392,7 +2717,7 @@
     var pct = total > 0 ? (doneSum / total) * 100 : 0;
 
     var head = '<div class="topbar">' +
-      '<div class="icon-btn" data-act="back"></div><h1>' + year + " 年分红进度</h1><div class="icon-btn"></div></div>";
+      '<div class="icon-btn" data-act="back"></div><h1>' + year + ' 年分红进度</h1><div class="icon-btn"></div></div>';
 
     var html = '<div class="dp-card">' +
       '<div class="dp-cap"><span>今年已到账 ÷ 全年预计</span><span>' + pct.toFixed(0) + "%</span></div>" +
@@ -7084,6 +7409,10 @@
     // 2026-12-18 · F1 分红日历 / F2 分红进度（路由挂在 view 表里）
     else if (r.view === "dividendcal") body = viewDividendCal(r.params);
     else if (r.view === "divprogress") body = viewDivProgress(r.params);
+    // 2026-12-19 · D1 收支日历 / B1 预算 / A5 周期记账
+    else if (r.view === "calendar") body = viewCalendar(r.params);
+    else if (r.view === "budget") body = viewBudget(r.params);
+    else if (r.view === "recur") body = viewRecur(r.params);
     else if (r.view === "config") body = viewConfig();
     else body = viewBook();
 
@@ -7254,6 +7583,18 @@
     }, 0);
   }
 
+  /* 2026-12-19 · A1 金额表达式：2*3+0.5 → 6.5，非法返回 null */
+  function evalExpression(s) {
+    if (!s) return null;
+    // 只允许数字、小数点、+-*/()
+    if (!/^[0-9+\-*/().\s]+$/.test(s)) return null;
+    try {
+      var v = Function('"use strict"; return (' + s + ')')();
+      if (typeof v !== 'number' || !isFinite(v) || v <= 0) return null;
+      return Math.round(v * 100) / 100;
+    } catch (e) { return null; }
+  }
+
   /* 只重绘金额，不重建整页——按键时才不会闪、不会跳、不会丢焦点 */
   function paintAmount() {
     var el = document.querySelector(".amount-display .num");
@@ -7263,11 +7604,29 @@
       el.className = "num placeholder";
       return;
     }
+    // 2026-12-19 · A1：含运算符时显示「表达式 = 结果」，非法红框
+    if (/[+\-*/]/.test(ui.draft)) {
+      var v = evalExpression(ui.draft);
+      if (v !== null) {
+        el.textContent = ui.draft + " = " + money(Math.round(v * 100));
+        el.className = "num";
+      } else {
+        el.textContent = ui.draft + " = ?";
+        el.className = "num invalid";   // 非法红框
+      }
+      return;
+    }
     el.textContent = money(Math.round(parseFloat(ui.draft || "0") * 100));
     el.className = "num";
   }
 
   function keyInput(k) {
+    // 2026-12-19 · A1：4 个运算符键（表达式模式）
+    if (k === "op+" || k === "op-" || k === "op*" || k === "op/") {
+      ui.draft += k.slice(2);   // op+ → +, op- → -, op* → *, op/ → /
+      paintAmount();
+      return;
+    }
     if (k === "⌫") {
       ui.draft = ui.draft.slice(0, -1);
     } else if (k === "清空") {
@@ -7277,9 +7636,15 @@
     } else if (k === ".") {
       if (ui.draft.indexOf(".") < 0) ui.draft = (ui.draft || "0") + ".";
     } else {
+      // 表达式模式下（含运算符），长度放开到 20 位
+      var isExpr = /[+\-*/]/.test(ui.draft || "");
       var dot = ui.draft.indexOf(".");
-      if (dot >= 0 && ui.draft.length - dot > 2) return;   // 小数最多两位
-      if (ui.draft.length >= 9) return;                     // 整数位上限，防溢出
+      if (!isExpr) {
+        if (dot >= 0 && ui.draft.length - dot > 2) return;   // 小数最多两位
+        if (ui.draft.length >= 9) return;                     // 整数位上限
+      } else {
+        if (ui.draft.length >= 20) return;
+      }
       if (ui.draft === "0") ui.draft = k;
       else ui.draft += k;
     }
@@ -7287,7 +7652,16 @@
   }
 
   function saveEntry(editingId, stayHere) {
-    var val = Math.round(parseFloat(ui.draft || "0") * 100);
+    // 2026-12-19 · A1：如果 draft 是表达式（含运算符），先 eval 再存
+    var cents;
+    if (/[+\-*/]/.test(ui.draft || "")) {
+      var v = evalExpression(ui.draft);
+      if (v === null) { toast("金额表达式不对"); return; }
+      cents = Math.round(v * 100);
+    } else {
+      cents = Math.round(parseFloat(ui.draft || "0") * 100);
+    }
+    var val = cents;
     if (!val || val <= 0) { toast("先输入金额"); return; }
     if (ui.flow === "move" && ui.walletId === ui.toWalletId) { toast("转出转入不能一样"); return; }
 
@@ -8442,6 +8816,64 @@
     // 2026-12-18 · F1/F2 入口
     else if (act === "goDivCal") { location.hash = "#/dividendcal"; }
     else if (act === "goDivProgress") { location.hash = "#/divprogress"; }
+    // 2026-12-19 · D1/B1/A5 入口
+    else if (act === "goCalendar") { location.hash = "#/calendar"; }
+    else if (act === "goBudget") { location.hash = "#/budget"; }
+    else if (act === "goRecur") { location.hash = "#/recur"; }
+    // 收支日历翻月 / 点日
+    else if (act === "calPrevMonth") {
+      var p = calState.month.split("-"); var pd = new Date(Number(p[0]), Number(p[1]) - 2, 1);
+      calState.month = pd.getFullYear() + "-" + pad(pd.getMonth() + 1);
+      location.hash = "#/calendar?m=" + calState.month;
+    }
+    else if (act === "calNextMonth") {
+      var p2 = calState.month.split("-"); var nd = new Date(Number(p2[0]), Number(p2[1]), 1);
+      calState.month = nd.getFullYear() + "-" + pad(nd.getMonth() + 1);
+      location.hash = "#/calendar?m=" + calState.month;
+    }
+    else if (act === "calPickDay") {
+      var d = el.getAttribute("data-v");
+      location.hash = "#/calendar?m=" + calState.month + "&d=" + d;
+      vibrate(8);
+    }
+    // 预算输入
+    else if (act === "budgetMonth") {
+      var input = document.querySelector(".budget-input");
+      if (!input) return;
+      var v = parseFloat(input.value);
+      if (!v || v <= 0) { toast("输入正数"); return; }
+      var b = loadBudget();
+      var m = new Date().getFullYear() + "-" + pad(new Date().getMonth() + 1);
+      b.month[m] = Math.round(v * 100);
+      saveBudget(b);
+      toast("已设月预算 ¥" + v);
+      vibrate(8);
+      render();
+    }
+    // 周期记账新建/删除
+    else if (act === "recurNew") {
+      var cents = parseFloat(prompt("金额（元）", "50"));
+      var tagId = prompt("分类 id（如 t_food）", "t_food");
+      var freq = prompt("频率 monthly 或 weekly", "monthly");
+      var day = prompt("每月几号（1~28）", "1");
+      var list = loadRecurs();
+      list.push({
+        id: "r_" + Date.now().toString(36),
+        tagId: tagId, cents: Math.round(cents * 100),
+        freq: freq, day: Number(day) || 1, wday: 1,
+        startDate: ymd(new Date()), endDate: "", _done: []
+      });
+      saveRecurs(list);
+      toast("已加周期");
+      render();
+    }
+    else if (act === "recurDel") {
+      var rid = el.getAttribute("data-v");
+      var list2 = loadRecurs().filter(function (r) { return r.id !== rid; });
+      saveRecurs(list2);
+      toast("已删");
+      render();
+    }
     // 分红日历翻月
     else if (act === "dcPrevMonth") {
       var p = dcState.month.split("-"); var pd = new Date(Number(p[0]), Number(p[1]) - 2, 1);
