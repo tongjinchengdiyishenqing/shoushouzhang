@@ -1,7 +1,7 @@
 {
-  "versionCode": 10,
-  "versionName": "1.9",
+  "versionCode": 11,
+  "versionName": "1.9.1",
   "apk": "changliu-collector-1.8.apk",
-  "at": "2026-12-18",
-  "notes": "Apple HIG 设计系统升级（深色模式 / tabular-nums / 44px 可点区 / 底部 sheet 化记一笔 / blur(20px) 毛玻璃），上线分红日历（F1）、今年分红进度（F2）、快捷记账常用模板（F3）。"
+  "at": "2026-12-19",
+  "notes": "收支日历（D1）/ 月预算+日均可用+待分配（B1+B2+B5）/ 周期记账（A5）/ 金额表达式（A1）/ 深链预填+PWA shortcuts（A2+A3）/ 除权派息提醒（C4）。"
 }
