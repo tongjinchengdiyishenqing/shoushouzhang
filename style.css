@@ -4637,3 +4637,57 @@ html, body { overscroll-behavior-y: contain; }
   font-weight: 600;
 }
 
+
+/* ============================================================
+   2026-12-19 · 第二批功能（A1/A2/A3/D1/B1/A5/C4）
+   ============================================================ */
+
+/* A1 · 金额表达式按键 */
+.key.op {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 700;
+  font-size: 18px;
+}
+.key.op:active { opacity: 0.7; }
+.amount-display .num.invalid { color: var(--neg); }
+
+/* D1 · 收支日历 */
+.dc-day.picked { background: var(--accent-soft); }
+.dc-day .dline {
+  display: block;
+  font-size: 9px;
+  font-weight: 600;
+  margin-top: 1px;
+}
+.dc-day .dnum.in { color: var(--pos); }
+.dc-day .dnum.out { color: var(--neg); }
+
+/* B1 · 预算输入框 */
+.budget-input {
+  width: 100%;
+  min-height: var(--tap-min);
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper-2);
+  font-size: 15px;
+  color: var(--ink);
+  outline: none;
+}
+.budget-input:focus { border-color: var(--accent); }
+
+/* C4 · 除权派息提醒条 */
+.div-hint {
+  margin: 0 var(--pad) 10px;
+  padding: 10px 12px;
+  background: var(--accent-soft);
+  border-radius: var(--r-block);
+  font-size: var(--fs-caption);
+  color: var(--ink);
+}
+.div-hint-row {
+  padding: 3px 0;
+  font-variant-numeric: tabular-nums;
+}
+
