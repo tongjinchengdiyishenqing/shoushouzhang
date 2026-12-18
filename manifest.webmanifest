@@ -73,5 +73,28 @@
       "type": "image/svg+xml",
       "purpose": "any"
     }
+  ],
+  "shortcuts": [
+    {
+      "name": "记一笔",
+      "short_name": "记账",
+      "description": "跳到记一笔页面",
+      "url": "./index.html#/entry",
+      "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "股息覆盖率",
+      "short_name": "覆盖率",
+      "description": "看股息覆盖率详情",
+      "url": "./index.html#/overview",
+      "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "收支日历",
+      "short_name": "日历",
+      "description": "看本月收支日历",
+      "url": "./index.html#/calendar",
+      "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }]
+    }
   ]
 }
