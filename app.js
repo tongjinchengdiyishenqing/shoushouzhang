@@ -1473,8 +1473,9 @@
       "</div>";
 
     /* 净资产走势：没有历史快照，用「当前净值 - 之后的净流量」倒推 */
+    // 2026-12-20 · C1 升级到 12 个月（原来 6 个月）
     var ms = [];
-    for (var i = 5; i >= 0; i--) {
+    for (var i = 11; i >= 0; i--) {
       var d = new Date(Number(parts[0]), Number(parts[1]) - 1 - i, 1);
       ms.push(d.getFullYear() + "-" + pad(d.getMonth() + 1));
     }
@@ -1501,7 +1502,7 @@
         '<div class="label">净资产</div>' +
         '<div class="big"><span class="cur">¥</span>' + money(netWorth) + "</div>" +
         '<div class="nw-spark-wrap">' +
-          '<span class="nw-spark-cap">近 6 个月净资产</span>' +
+          '<span class="nw-spark-cap">近 12 个月净资产（推算口径）</span>' +
           '<svg class="nw-spark" viewBox="0 0 346 40" preserveAspectRatio="none" aria-hidden="true">' +
             '<defs><linearGradient id="nwGrad2" x1="0" y1="0" x2="0" y2="1">' +
               '<stop offset="0%" stop-color="#0e0e10" stop-opacity="0.2"/>' +
@@ -2139,6 +2140,59 @@
       "</div>";
   }
 
+  /* ================= C5 · 分红再投模拟 DRIP（2026-12-20） =================
+     持仓 → /dividends/{code} 的 ex_date + cash_div_pretax → 每年按 ex_date 当日价买回
+     默认 10 年。 */
+  function dripSim(years) {
+    var hs = holdingStats();
+    if (!hs.list.length) return null;
+    // 简单口径：用当前持仓总股数、当前每股派息（按 entries 里「股息」÷ 当前总股数估算）
+    // 不真调 /dividends 接口（避免网络请求），用「每股年分红 = 最近一年股息总收入 ÷ 总股数」
+    var totalShares = hs.list.reduce(function (a, h) { return a + h.shares; }, 0);
+    if (!totalShares) return null;
+    var yearKey = String(new Date().getFullYear());
+    var y = yearFlow(yearKey);
+    var divPerShare = totalShares > 0 ? y.div / totalShares : 0;
+    var avgPrice = totalShares > 0 ? hs.mv / totalShares : 0;
+    if (!divPerShare || !avgPrice) return null;
+
+    // 按 5% 年分红增长（假设口径）
+    var shareCount = totalShares;
+    var annualDiv = divPerShare * totalShares;
+    var curve = [];
+    for (var y1 = 1; y1 <= years; y1++) {
+      // 当年分红 → 按当年价格买回
+      var priceY = avgPrice * Math.pow(1.03, y1 - 1);
+      var newShares = annualDiv / priceY;
+      shareCount += newShares;
+      annualDiv = divPerShare * Math.pow(1.03, y1 - 1) * shareCount;
+      curve.push({
+        year: y1,
+        shares: Math.round(shareCount),
+        mv: Math.round(shareCount * priceY),
+        annualDiv: Math.round(annualDiv)
+      });
+    }
+    return { curve: curve, startShares: totalShares, startDiv: Math.round(divPerShare * totalShares) };
+  }
+
+  /* ================= C6 · 股息税后（2026-12-20） =================
+     持股 ≥1 年免、1 月~1 年 10%、<1 月 20% */
+  function divTaxRate(heldDays) {
+    if (heldDays == null) return { rate: 0, note: "持有>1年免" };  // 没数据按免
+    if (heldDays >= 365) return { rate: 0, note: "满 1 年免" };
+    if (heldDays >= 30) return { rate: 0.10, note: "1月~1年 10%" };
+    return { rate: 0.20, note: "<1月 20%" };
+  }
+
+  function afterTaxDiv(pretaxCents, heldDays) {
+    var t = divTaxRate(heldDays);
+    return {
+      rate: t.rate, note: t.note,
+      afterTax: Math.round(pretaxCents * (1 - t.rate))
+    };
+  }
+
   function viewCompound() {
     var c = compoundState();
     var res = compoundCalc(c);
@@ -2218,7 +2272,32 @@
         '<div class="cmp-scroll">' + rows + "</div></div>"
       : "";
 
-    return head + form + sum + chart + table +
+    // 2026-12-20 · C5 DRIP 分红再投模拟（默认 10 年）
+    var drip = dripSim(10);
+    var dripHtml = "";
+    if (drip) {
+      var last = drip.curve[drip.curve.length - 1];
+      var rows5 = drip.curve.map(function (d) {
+        return '<div class="pl-row">' +
+          '<div class="pl-row-h"><b>第 ' + d.year + " 年</b>" +
+            '<span class="hint">' + fmtMoneyShort(d.mv) + "</span></div>" +
+          '<div class="pl-row-b">' + d.shares.toLocaleString() + " 股 · 年分红 " + fmtMoneyShort(d.annualDiv) + "</div>" +
+        "</div>";
+      }).join("");
+      dripHtml = '<div class="card ov-card"><div class="card-title">分红再投模拟（DRIP · 10 年）</div>' +
+        '<div class="pl-big">10 年后股数 <b>' + last.shares.toLocaleString() + "</b></div>" +
+        '<div class="pl-grid">' +
+          '<div><i>现在股数</i><b>' + drip.startShares.toLocaleString() + "</b></div>" +
+          '<div><i>10 年后市值</i><b>¥' + money(last.mv) + "</b></div>" +
+          '<div><i>10 年后年分红</i><b>¥' + money(last.annualDiv) + "</b></div>" +
+          '<div><i>现在年分红</i><b>¥' + money(drip.startDiv) + "</b></div>" +
+        "</div>" +
+        '<div class="fine-inline">假设：分红每年按 3% 增长，价格也按 3% 涨；按当前持仓和股息总额推算，不调接口。</div>' +
+        '<div class="cmp-scroll">' + rows5 + "</div>" +
+      "</div>";
+    }
+
+    return head + form + sum + chart + table + dripHtml +
       '<div class="fine-inline" style="text-align:center;padding-bottom:26px">' +
         "算的是数学，不是承诺：真实收益会上下起伏，还会被通胀吃掉一部分。</div>";
   }
@@ -2367,11 +2446,18 @@
     var listHtml = "";
     if (allDivs.length) {
       listHtml = '<div class="dc-list">' + allDivs.map(function (d) {
+        // 2026-12-20 · C6 加税后：找 holding 对应的 heldDays
+        var h = (db.holdings || []).filter(function (x) { return x.code === d.code; })[0];
+        var heldDays = null;
+        if (h && h.buyDay && /^\d{4}-\d{2}-\d{2}$/.test(h.buyDay)) {
+          heldDays = Math.max(0, Math.floor((Date.now() - new Date(h.buyDay + "T00:00:00").getTime()) / 86400000));
+        }
+        var tax = afterTaxDiv(d.amountCents, heldDays);
         return '<div class="list-row">' +
           '<div class="nm">' + esc(d.name) + " · " + (d.type === "ex" ? "除权" : "派息") + "</div>" +
           '<div class="meta">' + esc(d.code) + " · " + (d.type === "ex" ? esc(d.ex_date) : esc(d.pay_date)) +
           " · 每股 " + d.dps.toFixed(3) + " × " + d.shares + " 股</div>" +
-          '<div class="amt">¥' + money(d.amountCents) + "</div>" +
+          '<div class="amt">¥' + money(d.amountCents) + ' <span style="font-size:10px;color:var(--txt-dim)">→ 税后 ¥' + money(tax.afterTax) + "（" + tax.note + "）</span></div>" +
         "</div>";
       }).join("") + "</div>";
     } else if (dcState.loading) {
@@ -5009,6 +5095,28 @@
 
   /* ================= 视图：财务全景 ================= */
 
+  /* ================= D2 · 年度账单（2026-12-20） =================
+     统计页加「今年」卡：今年收入/支出/结余 + 支出 Top3 + 同比去年 */
+  function yearStats(yearKey) {
+    // yearKey: "2026"
+    var inc = 0, out = 0, div = 0;
+    var byTag = {};
+    db.entries.forEach(function (e) {
+      if (String(e.day).slice(0, 4) !== yearKey) return;
+      if (e.flow === "in") inc += e.cents;
+      else if (e.flow === "out") {
+        out += e.cents;
+        var t = tagById(e.tagId) || { id: e.tagId, name: "?" };
+        if (t.name === "股息") div += e.cents;
+        byTag[t.name] = (byTag[t.name] || 0) + e.cents;
+      }
+    });
+    var top3 = Object.keys(byTag).map(function (name) {
+      return { name: name, cents: byTag[name] };
+    }).sort(function (a, b) { return b.cents - a.cents; }).slice(0, 3);
+    return { inc: inc, out: out, div: div, top3: top3 };
+  }
+
   function viewOverview() {
     var yearKey = ui.month.slice(0, 4);
     var y = yearFlow(yearKey);
@@ -5125,6 +5233,34 @@
         '<div class="list-row"><span>年度总收入</span><span class="hint">+¥' + money(y.inc) + "</span></div>" +
         '<div class="list-row"><span>年度结余</span><span class="hint">' + cash(y.inc - y.out) + "</span></div>" +
       "</div>" +
+      // 2026-12-20 · D2 年度账单卡
+      (function () {
+        var cur = yearStats(yearKey);
+        var prevYear = String(Number(yearKey) - 1);
+        var prev = yearStats(prevYear);
+        var outPctRow = cur.top3.length ? cur.top3.map(function (t) {
+          var pct = cur.out > 0 ? (t.cents / cur.out * 100).toFixed(0) : 0;
+          return '<div class="list-row"><span>' + esc(t.name) + "</span>" +
+            '<span class="hint">¥' + money(t.cents) + " · " + pct + "%</span></div>";
+        }).join("") : '<div class="list-row"><span>还没有支出分类</span><span class="hint">-</span></div>';
+        var cmpRow;
+        if (prev.out > 0) {
+          var dp = ((cur.out - prev.out) / prev.out * 100).toFixed(0);
+          var sign = Number(dp) >= 0 ? "↑" : "↓";
+          cmpRow = '<div class="list-row"><span>同比去年</span>' +
+            '<span class="hint" style="color:' + (Number(dp) >= 0 ? "var(--neg)" : "var(--pos)") + '">' +
+            sign + Math.abs(dp) + "%</span></div>";
+        } else cmpRow = '<div class="list-row"><span>同比去年</span><span class="hint">去年没数据</span></div>';
+        return '<div class="card ov-card"><div class="card-title">' + yearKey + " 年账单</div>" +
+          '<div class="list-row"><span>收入</span><span class="hint" style="color:var(--pos)">+¥' + money(cur.inc) + "</span></div>" +
+          '<div class="list-row"><span>支出（不含转账）</span><span class="hint">¥' + money(cur.out) + "</span></div>" +
+          '<div class="list-row"><span>结余</span><span class="hint" style="color:' + (cur.inc - cur.out >= 0 ? "var(--pos)" : "var(--neg)") + '">' +
+          cash(cur.inc - cur.out) + "</span></div>" +
+          cmpRow +
+          '<div style="margin:6px 0;font-size:11px;color:var(--txt-dim)">支出 Top3 分类</div>' +
+          outPctRow +
+        "</div>";
+      })() +
       '<div class="card ov-card"><div class="card-title">持仓</div>' +
         '<div class="list-row"><span>持仓市值</span><span class="hint">¥' + money(hs.mv) + "</span></div>" +
         '<div class="list-row"><span>持仓成本</span><span class="hint">¥' + money(hs.cost) + "</span></div>" +
@@ -6900,7 +7036,9 @@
         '<div class="list-row" data-act="exportData"><span>导出备份</span><span class="hint">下载 JSON ›</span></div>' +
         '<div class="list-row" data-act="importJson"><span>恢复备份</span><span class="hint">从 JSON 还原 ›</span></div>' +
         '<div class="list-row" data-act="exportCsv"><span>导出 CSV</span><span class="hint">Excel 可打开 ›</span></div>' +
-        '<div class="list-row" data-act="importCsv"><span>导入 CSV</span><span class="hint">从表格导入 ›</span></div>' +
+        '<div class="list-row" data-act="importCsv"><span>导入 CSV（自定义表）</span><span class="hint">日期+金额表头 ›</span></div>' +
+        // 2026-12-20 · A8 微信/支付宝账单 CSV 导入
+        '<div class="list-row" data-act="importBillCsv"><span>导入微信/支付宝账单</span><span class="hint">按交易单号去重 ›</span></div>' +
       "</div>" +
       '<div class="card ov-card"><div class="card-title">危险操作</div>' +
         '<div class="list-row" data-act="resetData"><span>清空重来</span>' +
@@ -8145,6 +8283,214 @@
     return null;
   }
 
+  /* ================= A8 · 微信/支付宝账单 CSV 导入（2026-12-20） =================
+     微信列：交易时间 / 交易类型 / 交易对方 / 商品 / 收/支 / 金额(元) / 支付方式 / 当前状态 / 交易单号
+     支付宝列：交易创建时间 / 交易对方 / 商品说明 / 金额 / 收/支 / 交易状态 / 交易订单号
+     注意 CSV 前面有一堆「---」说明行先剥掉 */
+  function loadImportedBillIds() {
+    try { return JSON.parse(localStorage.getItem("bill_imported_v1") || "[]"); } catch (e) { return []; }
+  }
+  function saveImportedBillIds(l) { localStorage.setItem("bill_imported_v1", JSON.stringify(l)); }
+
+  // 剥 BOM / 说明行（「---」之前） / 表头
+  function stripBillHeader(text) {
+    var lines = String(text || "").replace(/^\uFEFF/, "").split(/\r?\n/);
+    // 找第一行「---」之后的第一行
+    var start = 0;
+    for (var i = 0; i < lines.length; i++) {
+      if (/^-+$/.test(lines[i].trim())) { start = i + 1; break; }
+    }
+    // start 之后第一行是表头，第二行起是数据
+    // 但有时表头在 --- 之前，或 --- 之后隔几行才有表头
+    // 直接找到含「交易时间」或「交易创建时间」或「收/支」的行
+    var hdrIdx = -1;
+    for (var j = start; j < Math.min(lines.length, start + 20); j++) {
+      if (lines[j].indexOf("收/支") >= 0 || lines[j].indexOf("收 支") >= 0) {
+        hdrIdx = j; break;
+      }
+    }
+    if (hdrIdx < 0) return { header: [], rows: [] };
+    var header = parseCsvLine(lines[hdrIdx]);
+    var rows = [];
+    for (var k = hdrIdx + 1; k < lines.length; k++) {
+      var ln = lines[k].trim();
+      if (!ln) continue;
+      if (/^-+$/.test(ln)) break;  // 尾部「---」说明
+      rows.push(parseCsvLine(lines[k]));
+    }
+    return { header: header, rows: rows };
+  }
+
+  // 单行 CSV 解析（引号包裹的逗号）
+  function parseCsvLine(line) {
+    var out = []; var cur = ""; var inQ = false;
+    for (var i = 0; i < line.length; i++) {
+      var c = line[i];
+      if (inQ) {
+        if (c === '"' && line[i + 1] === '"') { cur += '"'; i++; }
+        else if (c === '"') inQ = false;
+        else cur += c;
+      } else {
+        if (c === '"') inQ = true;
+        else if (c === ",") { out.push(cur.trim()); cur = ""; }
+        else cur += c;
+      }
+    }
+    out.push(cur.trim());
+    return out;
+  }
+
+  // 「¥ 12.50」→ 1250 分；「12.50」→ 1250 分
+  function parseYuan(s) {
+    if (!s) return 0;
+    var m = String(s).replace(/[¥\s,]/g, "");
+    var v = parseFloat(m);
+    if (isNaN(v)) return 0;
+    return Math.round(v * 100);
+  }
+
+  // 按「商品/交易对方」关键词猜分类
+  function guessTag(text) {
+    var t = String(text || "");
+    var rules = [
+      ["t_food", /餐饮|美食|美团|饿了么|外卖|肯德基|麦当劳|星巴克|瑞幸|咖啡|烧烤|火锅|面|饭|菜|零食|便利店|7-11|全家/i],
+      ["t_transport", /打车|滴滴|地铁|公交|高铁|火车票|飞机|航空|加油|停车|etc|高速|租车|共享单车|哈啰/i],
+      ["t_shop", /淘宝|京东|拼多多|天猫|唯品会|苏宁|亚马逊|小米|华为|苹果|专卖店|商场/i],
+      ["t_fun", /电影|美团|ktv|演唱会|live|bar|酒吧|游戏|steam|腾讯视频|爱奇艺|优酷|bilibili|抖音/i],
+      ["t_medical", /医院|药|诊所|挂号|体检|牙科|眼科|药店/i],
+      ["t_home", /房租|水电|燃气|物业|宽带|电费|水费|煤气|暖气/i],
+      ["t_school", /学费|培训|课程|书|文具|考试|报名/i],
+      ["t_invest", /基金|股票|证券|理财|基金定投|股票买入|证券买入/i]
+    ];
+    for (var i = 0; i < rules.length; i++) {
+      if (rules[i][1].test(t)) {
+        var tag = db.tags.filter(function (x) { return x.id === rules[i][0]; })[0];
+        if (tag) return tag;
+      }
+    }
+    return null;
+  }
+
+  function importBillCsv() {
+    var input = document.createElement("input");
+    input.type = "file";
+    input.accept = ".csv,text/csv";
+    input.style.display = "none";
+    document.body.appendChild(input);
+    input.addEventListener("change", function () {
+      var file = input.files && input.files[0];
+      if (input.parentNode) input.parentNode.removeChild(input);
+      if (!file) return;
+      var reader = new FileReader();
+      reader.onerror = function () { toast("文件读取失败"); };
+      reader.onload = function () {
+        var text = String(reader.result || "");
+        if (text.indexOf("\uFFFD") >= 0 || text.indexOf("\uFFFD") >= 0) {
+          var r2 = new FileReader();
+          r2.onload = function () { doImportBillCsv(String(r2.result || "")); };
+          r2.readAsText(file, "GBK");
+          return;
+        }
+        doImportBillCsv(text);
+      };
+      reader.readAsText(file, "UTF-8");
+    });
+    input.click();
+  }
+
+  function doImportBillCsv(text) {
+    var parsed = stripBillHeader(text);
+    if (!parsed.rows.length) {
+      reportSheet(
+        "没找到账单数据",
+        "这个 CSV 不像微信/支付宝账单（没找到「收/支」列）。",
+        ["识别到的表头：" + (parsed.header || []).join(" | "),
+         "微信导出：钱包 → 账单 → 右上角「...」→ 导出账单",
+         "支付宝导出：我的 → 账单 → 右上角「...」→ 开具交易流水证明"]
+      );
+      return;
+    }
+    // 找列索引
+    var hdr = parsed.header;
+    function colIdx(names) {
+      for (var i = 0; i < hdr.length; i++) {
+        for (var j = 0; j < names.length; j++) {
+          if (hdr[i].indexOf(names[j]) >= 0) return i;
+        }
+      }
+      return -1;
+    }
+    var iTime = colIdx(["交易时间", "交易创建时间"]);
+    var iPeer = colIdx(["交易对方"]);
+    var iItem = colIdx(["商品", "商品说明"]);
+    var iFlow = colIdx(["收/支"]);
+    var iCents = colIdx(["金额(元)", "金额"]);
+    var iId = colIdx(["交易单号", "交易订单号"]);
+
+    if (iTime < 0 || iFlow < 0 || iCents < 0) {
+      reportSheet(
+        "表头不全",
+        "至少需要「交易时间」「收/支」「金额」三列",
+        ["识别到的表头：" + hdr.join(" | ")]
+      );
+      return;
+    }
+
+    // 已导入过的单号（去重）
+    var seen = loadImportedBillIds();
+    var seenMap = {};
+    seen.forEach(function (id) { seenMap[id] = 1; });
+
+    // 默认分类（用户挑）：默认第一个 out 分类
+    var defaultTag = db.tags.filter(function (t) { return t.flow === "out"; })[0] || db.tags[0];
+
+    var added = 0, skipped = 0;
+    var nowTs = Date.now();
+    parsed.rows.forEach(function (r) {
+      var flow = (r[iFlow] || "").trim();
+      var id = (r[iId] || "").trim();
+      if (!flow || flow === "不计收支" || flow === "中性") return;
+      if (id && seenMap[id]) { skipped++; return; }
+      var timeStr = (r[iTime] || "").trim();
+      // 微信: 2026-12-19 14:30:00 → 2026-12-19
+      // 支付宝: 2026-12-19 14:30 → 2026-12-19
+      var day = timeStr.slice(0, 10);
+      if (!day || day.length < 10) return;
+      var cents = parseYuan(r[iCents]);
+      if (!cents) return;
+      var isIn = flow === "收入";
+      var itemTxt = (r[iItem] || "") + " " + (r[iPeer] || "");
+      var guessed = guessTag(itemTxt);
+      var tag = guessed || defaultTag;
+      var entry = {
+        id: "e_" + nowTs.toString(36) + "_" + added.toString(36) + (id ? "_" + id : ""),
+        flow: isIn ? "in" : "out",
+        tagId: tag.id,
+        walletId: db.wallets[0] ? db.wallets[0].id : "w_pay",
+        cents: isIn ? cents : -cents,
+        memo: (r[iItem] || "").trim() + (id ? " [" + id + "]" : ""),
+        day: day,
+        at: nowTs
+      };
+      db.entries.unshift(entry);
+      added++;
+      if (id) seenMap[id] = 1;
+    });
+
+    // 写回 seen
+    saveImportedBillIds(Object.keys(seenMap));
+    save();
+
+    reportSheet(
+      "导入完成",
+      "新增 " + added + " 条，跳过已导入 " + skipped + " 条",
+      ["按交易单号去重：下次导同一份不会重复",
+       "分类按商品关键词猜（美团→餐饮、滴滴→打车等），猜不出用「" + (defaultTag ? defaultTag.name : "默认") + "」",
+       "不满意的在账单页改分类就行"]
+    );
+    render();
+  }
+
   function importCsv() {
     var input = document.createElement("input");
     input.type = "file";
@@ -9132,6 +9478,8 @@
     }
     else if (act === "exportData") exportData();
     else if (act === "exportCsv") exportCsv();
+    // 2026-12-20 · A8 微信/支付宝账单导入
+    else if (act === "importBillCsv") importBillCsv();
     else if (act === "importCsv") importCsv();
     else if (act === "resetData") resetData();
     else if (act === "goAuto") {
