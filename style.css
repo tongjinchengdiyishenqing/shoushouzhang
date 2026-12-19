@@ -4691,3 +4691,32 @@ html, body { overscroll-behavior-y: contain; }
   font-variant-numeric: tabular-nums;
 }
 
+
+/* 2026-12-19b · A5 周期待确认条 + B3 存钱计划 */
+.recur-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.recur-actions {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+}
+.recur-actions em {
+  font-style: normal;
+  padding: 4px 10px;
+  border-radius: 10px;
+  font-size: 11px;
+  cursor: pointer;
+  user-select: none;
+}
+.recur-actions em.ok {
+  background: var(--in);
+  color: #fff;
+}
+.recur-actions em.no {
+  background: rgba(0,0,0,0.08);
+  color: var(--txt);
+}
