@@ -1,7 +1,7 @@
 {
-  "versionCode": 12,
-  "versionName": "1.9.2",
+  "versionCode": 13,
+  "versionName": "1.10.0",
   "apk": "changliu-collector-1.8.apk",
-  "at": "2026-12-19",
-  "notes": "A5 周期待确认接通（确认才入账）/ B3 存钱计划（#/saving）。"
+  "at": "2026-12-20",
+  "notes": "D2 年度账单（统计页今年卡）/ A8 微信支付宝 CSV 导入 / C1 净资产曲线 12 个月 / C5 DRIP 分红再投模拟 / C6 股息税后展示。"
 }
