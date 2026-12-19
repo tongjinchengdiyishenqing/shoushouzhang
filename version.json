@@ -1,7 +1,7 @@
 {
-  "versionCode": 11,
-  "versionName": "1.9.1",
+  "versionCode": 12,
+  "versionName": "1.9.2",
   "apk": "changliu-collector-1.8.apk",
   "at": "2026-12-19",
-  "notes": "收支日历（D1）/ 月预算+日均可用+待分配（B1+B2+B5）/ 周期记账（A5）/ 金额表达式（A1）/ 深链预填+PWA shortcuts（A2+A3）/ 除权派息提醒（C4）。"
+  "notes": "A5 周期待确认接通（确认才入账）/ B3 存钱计划（#/saving）。"
 }
