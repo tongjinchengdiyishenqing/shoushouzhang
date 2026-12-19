@@ -4720,3 +4720,52 @@ html, body { overscroll-behavior-y: contain; }
   background: rgba(0,0,0,0.08);
   color: var(--txt);
 }
+
+/* 2026-12-20b · A9/A10/B4 */
+.claim-badge, .refund-badge, .refunded-badge, .orig-badge, .fee-badge {
+  display: inline-block;
+  padding: 1px 6px;
+  margin-right: 4px;
+  border-radius: 6px;
+  font-size: 10px;
+  background: rgba(255, 180, 0, 0.15);
+  color: #b45309;
+}
+.claim-badge.paid {
+  background: rgba(34, 197, 94, 0.15);
+  color: #166534;
+}
+.refund-badge {
+  background: rgba(16, 185, 129, 0.15);
+  color: #047857;
+}
+.refunded-badge {
+  background: rgba(255, 99, 99, 0.15);
+  color: #b91c1c;
+}
+.orig-badge, .fee-badge {
+  background: rgba(107, 114, 128, 0.15);
+  color: #4b5563;
+}
+.claim-card {
+  background: linear-gradient(135deg, #fef3c7, #fde68a);
+}
+.claim-amount {
+  font-size: 28px;
+  font-weight: 700;
+  color: #b45309;
+  padding: 6px 0;
+  font-variant-numeric: tabular-nums;
+}
+.quick-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.qa-btn {
+  padding: 8px 14px;
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.08);
+  font-size: 12px;
+  cursor: pointer;
+}
