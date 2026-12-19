@@ -1,7 +1,7 @@
 {
-  "versionCode": 13,
-  "versionName": "1.10.0",
+  "versionCode": 14,
+  "versionName": "1.11.0",
   "apk": "changliu-collector-1.8.apk",
   "at": "2026-12-20",
-  "notes": "D2 年度账单（统计页今年卡）/ A8 微信支付宝 CSV 导入 / C1 净资产曲线 12 个月 / C5 DRIP 分红再投模拟 / C6 股息税后展示。"
+  "notes": "A9 报销/垫付（claim 字段+角标+概览小卡）/ A10 退款+原价+手续费（净额统计）/ B4 分期借贷（#/installment）。"
 }
