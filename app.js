@@ -848,13 +848,31 @@
   function summarize(month) {
     var list = entriesOfMonth(month);
     var out = 0, inc = 0, buckets = {}, bucketsIn = {};
+    // 2026-12-20b · A10 净额：退款算入 in 但抵消 out；手续费算入 out
+    var refundMap = {};
+    list.forEach(function (e) {
+      if (e.refundOf) {
+        refundMap[e.refundOf] = (refundMap[e.refundOf] || 0) + e.cents;
+      }
+    });
     list.forEach(function (e) {
       if (e.flow === "out") {
-        out += e.cents;
-        buckets[e.tagId] = (buckets[e.tagId] || 0) + e.cents;
+        // 退款抵消：如果这条 out 有对应退款，净额 = out - refund
+        var refund = refundMap[e.id] || 0;
+        var net = Math.max(0, e.cents - refund);
+        out += net;
+        // 手续费算进支出（move 类型才会有 fee）
+        if (e.fee) out += e.fee;
+        buckets[e.tagId] = (buckets[e.tagId] || 0) + net + (e.fee || 0);
       } else if (e.flow === "in") {
-        inc += e.cents;
-        bucketsIn[e.tagId] = (bucketsIn[e.tagId] || 0) + e.cents;
+        // 退款（refundOf）不算 inc，已经在上面抵消了；其他 in 算 inc
+        if (!e.refundOf) {
+          inc += e.cents;
+          bucketsIn[e.tagId] = (bucketsIn[e.tagId] || 0) + e.cents;
+        }
+      } else if (e.flow === "move" && e.fee) {
+        // 转账手续费算入支出
+        out += e.fee;
       }
     });
     function rank(b, base) {
@@ -1065,6 +1083,9 @@
     // 2026-12-19b · A5 周期待确认条（在 pendingBar 上方）
     var recurPendingHtml = renderRecurPending();
 
+    // 2026-12-20b · B4 分期待确认条
+    var installmentPendingHtml = renderInstallmentPending();
+
     // 2026-12-19 · D1/B1/A5 入口卡：账单页顶部加一排「日历/预算/周期」快捷入口
     var navRowHtml = '<div class="qk-wrap"><div class="qk-grid">' +
       '<div class="qk-cell" data-act="goCalendar"><span class="ic">📅</span><span class="nm">收支日历</span></div>' +
@@ -1073,7 +1094,7 @@
       '<div class="qk-cell" data-act="goEntry"><span class="ic">➕</span><span class="nm">记一笔</span></div>' +
     "</div></div>";
 
-    return head + divHintHtml + recurPendingHtml + navRowHtml + pendingBar + qkHtml + chart + yearCard + listHtml;
+    return head + divHintHtml + recurPendingHtml + installmentPendingHtml + navRowHtml + pendingBar + qkHtml + chart + yearCard + listHtml;
   }
 
   function groupEntries(list) {
@@ -1095,12 +1116,33 @@
         var metaHtml = e.flow === "move"
           ? '<span>' + esc(w.name) + " → " + esc(walletById(e.toWalletId).name) + "</span>"
           : '<span>' + esc(w.name) + "</span><span>" + esc(t.name) + "</span>";
+        // 2026-12-20b · A9/A10 角标
+        var badgeHtml = "";
+        if (e.claim && e.claim.on) {
+          badgeHtml += '<span class="claim-badge ' + (e.claim.status === "paid" ? "paid" : "") + '">' +
+            (e.claim.status === "paid" ? "已报销" : "可报销") + "</span>";
+        }
+        if (e.refundOf) {
+          badgeHtml += '<span class="refund-badge">退款</span>';
+        }
+        // 找原 entry 是否已被退款（refundOf 指向 e.id 的）
+        var refunded = db.entries.filter(function (r) { return r.refundOf === e.id; });
+        if (refunded.length) {
+          var sumRefund = refunded.reduce(function (a, r) { return a + r.cents; }, 0);
+          badgeHtml += '<span class="refunded-badge">已退 ¥' + money(sumRefund) + "</span>";
+        }
+        if (e.origCents && e.origCents > e.cents) {
+          badgeHtml += '<span class="orig-badge">原价 ¥' + money(e.origCents) + "</span>";
+        }
+        if (e.fee) {
+          badgeHtml += '<span class="fee-badge">手续费 ¥' + money(e.fee) + "</span>";
+        }
         return (
           '<div class="entry" data-act="editEntry" data-id="' + esc(e.id) + '">' +
             '<div class="glyph"' + gStyle(t, false) + ">" + tagIcon(t) + "</div>" +
             '<div class="body">' +
               '<div class="title">' + esc(e.memo || (e.flow === "move" ? "转账" : t.name)) + "</div>" +
-              '<div class="meta">' + metaHtml + "</div>" +
+              '<div class="meta">' + metaHtml + badgeHtml + "</div>" +
             "</div>" +
             '<div class="amt ' + (e.flow === "in" ? "in" : "out") + '">' +
               (e.flow === "in" ? "+" : "-") + money(e.cents) +
@@ -1121,6 +1163,7 @@
 
   function viewEntry(params) {
     var editing = params.id ? db.entries.filter(function (e) { return e.id === params.id; })[0] : null;
+    if (editing) ui._loadingEditId = editing.id; else ui._loadingEditId = null;
     if (editing && !ui._loaded) {
       ui.flow = editing.flow;
       ui.tagId = editing.tagId;
@@ -1151,6 +1194,25 @@
         if (w) ui.walletId = w.id;
       }
       params._deepApplied = true;   // 防止 render() 反复跑重复套
+    }
+
+    // 2026-12-20b · A9/A10 字段：claim / origCents / fee
+    // 老 entry 没这三个字段 → 当没有（不报错）
+    if (editing && !ui._loadedNewFields) {
+      ui.claimOn = !!(editing.claim && editing.claim.on);
+      ui.claimStatus = (editing.claim && editing.claim.status) || "pending";
+      ui.origCents = editing.origCents ? (editing.origCents / 100).toFixed(2) : "";
+      ui.fee = editing.fee ? (editing.fee / 100).toFixed(2) : "";
+      ui._loadedNewFields = true;
+    } else if (!editing) {
+      // 新建态：默认清空（切 flow 不重置也行）
+      if (!ui._newDefaulted) {
+        ui.claimOn = false;
+        ui.claimStatus = "pending";
+        ui.origCents = "";
+        ui.fee = "";
+        ui._newDefaulted = true;
+      }
     }
 
     // 选中的账户/分类可能被删掉了：落到第一个可用的，否则这笔会记到不存在的账户上，钱凭空消失
@@ -1219,6 +1281,24 @@
           '<span class="day-quick" data-act="dayOffset" data-v="2">前天</span>' +
         "</div>" +
         '<div class="field-row"><label>备注</label><input type="text" data-act="setMemo" placeholder="写点什么" value="' + esc(ui.memo) + '"></div>' +
+        // 2026-12-20b · A9 可报销开关（只对支出有意义）
+        (ui.flow === "out"
+          ? '<div class="field-row"><label>可报销</label>' +
+            '<div class="sw-row" data-act="toggleClaim">' +
+              '<div class="sw ' + (ui.claimOn ? "on" : "") + '"><i></i></div>' +
+              '<span>' + (ui.claimOn ? "已标记 · " + (ui.claimStatus === "paid" ? "已报销" : "未报销") : "关掉") + "</span>" +
+            "</div></div>"
+          : "") +
+        // 2026-12-20b · A10 优惠/原价（只对支出）
+        (ui.flow === "out"
+          ? '<div class="field-row"><label>原价（可选）</label>' +
+            '<input type="number" step="0.01" min="0" data-act="setOrig" placeholder="如 100（¥）" value="' + esc(ui.origCents || "") + '"></div>'
+          : "") +
+        // 2026-12-20b · A10 转账手续费（只对转账）
+        (ui.flow === "move"
+          ? '<div class="field-row"><label>手续费（可选）</label>' +
+            '<input type="number" step="0.01" min="0" data-act="setFee" placeholder="如 2.5（¥）" value="' + esc(ui.fee || "") + '"></div>'
+          : "") +
       "</div>";
 
     var num = ui.draft ? money(Math.round(parseFloat(ui.draft || "0") * 100)) : "0.00";
@@ -1229,13 +1309,27 @@
           '<span class="num ' + (ui.draft ? "" : "placeholder") + '">' + num + "</span></div>" +
       "</div>";
 
+    // 2026-12-20b · A9/A10 编辑态快捷按钮（只对支出 / 可报销 / 已标记）
+    var quickActions = "";
+    if (editing && editing.flow === "out") {
+      quickActions = '<div class="card quick-actions">' +
+        (ui.claimOn && ui.claimStatus === "pending"
+          ? '<div class="qa-btn" data-act="markClaimed">切已报销</div>'
+          : "") +
+        (ui.claimOn && ui.claimStatus === "paid"
+          ? '<div class="qa-btn" data-act="markUnclaimed">切未报销</div>'
+          : "") +
+        '<div class="qa-btn" data-act="refundEntry">记一笔退款</div>' +
+      "</div>";
+    }
+
     return (
       // 2026-12-18 · 底部 sheet 化：顶部加抓手（圆角 20 在 CSS entry-page .view 里）
       '<div class="sheet-grab"></div>' +
       '<div class="topbar"><div><h1>' + (editing ? "改一笔" : "记一笔") + '</h1><div class="sub">随手记，不用想太多</div></div>' +
         '<div class="icon-btn" data-act="back">✕</div></div>' +
       '<div class="flow-tabs">' + tabs + "</div>" +
-      amountBox + tagsHtml + walletsHtml + meta +
+      amountBox + tagsHtml + walletsHtml + meta + quickActions +
       keypad(editing)
     );
   }
@@ -2709,6 +2803,93 @@
     return head + cards;
   }
 
+  /* ================= B4 · 分期/借贷（2026-12-20b） =================
+     列表：名称 + 总本金 + 期数 + 每期金额 + 起始日
+     每月到期复用周期记账那套 pendingBar「待确认」生成一条支出
+     localStorage 存 installment_v1 */
+  function loadInstallments() {
+    try { return JSON.parse(localStorage.getItem("installment_v1") || "[]"); } catch (e) { return []; }
+  }
+  function saveInstallments(l) { localStorage.setItem("installment_v1", JSON.stringify(l)); }
+
+  function viewInstallment(params) {
+    var list = loadInstallments() || [];
+    var head = '<div class="topbar">' +
+      '<div class="icon-btn" data-act="back"></div><h1>分期 / 借贷</h1>' +
+      '<div class="icon-btn" data-act="installmentNew">＋</div></div>';
+
+    if (!list.length) {
+      return head + '<div class="empty"><span class="big-emoji">💳</span>还没有分期。' +
+        '信用卡分期 / 房贷月供 / 亲友借款，到期会在账单顶部提示确认。' +
+        '<div class="empty-act" data-act="installmentNew">新建一笔 ›</div></div>';
+    }
+
+    var cards = list.map(function (g) {
+      // 算已还 N 期（从 startMonth 到今天，按月数）
+      var sm = g.startMonth || "2026-01";
+      var now = new Date();
+      var nowYm = now.getFullYear() + "-" + pad(now.getMonth() + 1);
+      var startY = Number(sm.slice(0, 4));
+      var startM = Number(sm.slice(5, 7));
+      var nowY = Number(nowYm.slice(0, 4));
+      var nowM = Number(nowYm.slice(5, 7));
+      var elapsed = (nowY - startY) * 12 + (nowM - startM);
+      var paidN = Math.min(g.periods || 0, Math.max(0, elapsed + 1));
+      var remain = Math.max(0, g.periods - paidN);
+      var remainPct = g.periods > 0 ? (remain / g.periods * 100) : 0;
+      return '<div class="dp-card">' +
+        '<div class="dp-cap"><span>' + esc(g.name) + '</span><span>剩 ' + remainPct.toFixed(0) + "%</span></div>" +
+        '<div class="dp-bar"><i style="width:' + remainPct + '%"></i></div>' +
+        '<div class="dp-num">已还 <b>' + paidN + " / " + (g.periods || 0) + "</b> 期" +
+        " · 每期 <b>¥" + money(g.perCents || 0) + "</b>" +
+        (g.startMonth ? " · 起 " + esc(g.startMonth) : "") + "</div>" +
+        '<div class="dp-section">' +
+          '<button class="qk-repeat" data-act="installmentDel" data-v="' + g.id + '">🗑 删除</button>' +
+        "</div>" +
+      "</div>";
+    }).join("");
+
+    return head + cards;
+  }
+
+  /* ================= B4 · 分期到期检查（每月 1 号生成待确认） =================
+     在 viewBook 的 recurPendingHtml 旁边渲染 */
+  function renderInstallmentPending() {
+    var today = ymd(new Date());
+    var todayYm = today.slice(0, 7);
+    var list = loadInstallments() || [];
+    var out = [];
+    list.forEach(function (g) {
+      if (!g.startMonth) return;
+      // 已结束（超过 periods）
+      var sm = g.startMonth;
+      var startY = Number(sm.slice(0, 4));
+      var startM = Number(sm.slice(5, 7));
+      var nowY = Number(today.slice(0, 4));
+      var nowM = Number(today.slice(5, 7));
+      var elapsed = (nowY - startY) * 12 + (nowM - startM);
+      if (elapsed < 0) return;
+      if (elapsed >= (g.periods || 0)) return;
+      // 幂等：这个月已生成过就跳过
+      g._done = g._done || [];
+      if (g._done.indexOf(todayYm) >= 0) return;
+      // 每月 1 号生成（今天是 1 号才算）
+      if (Number(today.slice(8, 10)) !== 1) return;
+      out.push(g);
+    });
+    if (!out.length) return "";
+    return out.map(function (g) {
+      return '<div class="pending-bar recur-bar" data-act="installmentConfirm" data-v="' + g.id + '">' +
+        '<i class="pb-dot"></i>' +
+        '<span>分期：' + esc(g.name) + " · 第 " + (g._done.length + 1) + " / " + (g.periods || 0) + " 期 · ¥" + money(g.perCents || 0) + "</span>" +
+        '<span class="recur-actions">' +
+          '<em class="ok" data-act="installmentConfirmOk" data-v="' + g.id + '">确认</em>' +
+          '<em class="no" data-act="installmentConfirmNo" data-v="' + g.id + '">忽略</em>' +
+        "</span>" +
+      "</div>";
+    }).join("");
+  }
+
   /* ================= A5 · 周期记账（2026-12-19） =================
      每月/每周自动生成「待确认」一条，点确认才入账。
      存 localStorage，到日子自动在账单页 pendingBar 生成。
@@ -2999,6 +3180,9 @@
         // 2026-12-19b · B3 存钱计划入口
         '<div class="list-row" data-act="goSaving"><span>存钱计划</span>' +
           '<span class="hint">存 1 万旅行基金 · 进度条 ›</span></div>' +
+        // 2026-12-20b · B4 分期/借贷入口
+        '<div class="list-row" data-act="goInstallment"><span>分期 / 借贷</span>' +
+          '<span class="hint">花呗 / 房贷月供 · 每月 1 号提醒 ›</span></div>' +
         '<div class="list-row" data-act="goPlan"><span>分红复投测算</span>' +
           '<span class="hint">按持仓算哪年能覆盖生活费 ›</span></div>' +
         '<div class="list-row" data-act="goPickStrategy" data-v="dividend"><span>找吃分红的</span>' +
@@ -5118,6 +5302,21 @@
   }
 
   function viewOverview() {
+    // 2026-12-20b · A9 概览小卡：已垫付未报销总额
+    var pendingClaim = 0;
+    db.entries.forEach(function (e) {
+      if (e.claim && e.claim.on && e.claim.status === "pending") {
+        pendingClaim += e.cents;
+      }
+    });
+    var claimCard = pendingClaim > 0
+      ? '<div class="card ov-card claim-card" data-act="goClaimList">' +
+          '<div class="card-title">待报销</div>' +
+          '<div class="claim-amount">¥' + money(pendingClaim) + "</div>" +
+          '<div class="fine-inline">点我看明细 ›</div>' +
+        "</div>"
+      : "";
+
     var yearKey = ui.month.slice(0, 4);
     var y = yearFlow(yearKey);
     var hs = holdingStats();
@@ -5190,6 +5389,7 @@
 
     return (
       '<div class="topbar"><div class="icon-btn" data-act="back">‹</div><h1>财务全景</h1><div class="icon-btn"></div></div>' +
+      claimCard +
       '<div class="hero nw-head">' +
         '<div class="label">净资产 · ' + esc(yearKey) + "</div>" +
         '<div class="big"><span class="cur">¥</span>' + money(netWorth) + "</div>" +
@@ -7619,6 +7819,8 @@
     else if (r.view === "recur") body = viewRecur(r.params);
     // 2026-12-19b · B3 存钱计划
     else if (r.view === "saving") body = viewSaving(r.params);
+    // 2026-12-20b · B4 分期/借贷
+    else if (r.view === "installment") body = viewInstallment(r.params);
     else if (r.view === "config") body = viewConfig();
     else body = viewBook();
 
@@ -7882,6 +8084,28 @@
     };
     // 只有新建才写 origin；编辑保留原值（否则 csv 导入的「导入」标记会被洗掉）
     if (!editingId) payload.origin = "manual";
+
+    // 2026-12-20b · A9 可报销开关
+    if (ui.flow === "out" && ui.claimOn) {
+      payload.claim = { on: true, status: ui.claimStatus === "paid" ? "paid" : "pending" };
+    } else {
+      // 老 entry 可能没 claim；关掉就把 claim 设为 null（避免脏数据）
+      payload.claim = null;
+    }
+    // 2026-12-20b · A10 优惠/原价
+    var origCents = parseFloat(ui.origCents || "0");
+    if (ui.flow === "out" && origCents > 0 && !isNaN(origCents)) {
+      payload.origCents = Math.round(origCents * 100);
+    } else {
+      payload.origCents = null;
+    }
+    // 2026-12-20b · A10 转账手续费
+    var feeCents = parseFloat(ui.fee || "0");
+    if (ui.flow === "move" && feeCents > 0 && !isNaN(feeCents)) {
+      payload.fee = Math.round(feeCents * 100);
+    } else {
+      payload.fee = null;
+    }
 
     if (editingId) {
       db.entries = db.entries.map(function (e) {
@@ -9061,6 +9285,58 @@
     else if (act === "setTag") { ui.tagId = v; ui._lastTag = ui._lastTag || {}; ui._lastTag[ui.flow] = v; render(); }
     else if (act === "setWallet") { ui.walletId = v; render(); }
     else if (act === "setToWallet") { if (v === ui.walletId) { toast("与转出账户相同"); return; } ui.toWalletId = v; render(); }
+    // 2026-12-20b · A9 切可报销开关
+    else if (act === "toggleClaim") {
+      ui.claimOn = !ui.claimOn;
+      if (ui.claimOn && ui.claimStatus !== "paid") ui.claimStatus = "pending";
+      vibrate(8);
+      render();
+    }
+    // 2026-12-20b · A9 切已报销/未报销（直接改 db）
+    else if (act === "markClaimed" || act === "markUnclaimed") {
+      var entryId = ui._loadingEditId;
+      if (!entryId) { toast("没找到这笔"); return; }
+      var newStatus = act === "markClaimed" ? "paid" : "pending";
+      db.entries = db.entries.map(function (e) {
+        if (e.id !== entryId || !e.claim || !e.claim.on) return e;
+        return Object.assign({}, e, { claim: { on: true, status: newStatus } });
+      });
+      save();
+      ui.claimStatus = newStatus;
+      ui._loadedNewFields = false;   // 让 viewEntry 重新读
+      toast(newStatus === "paid" ? "已切已报销" : "已切未报销");
+      vibrate(8);
+      render();
+    }
+    // 2026-12-20b · A10 记一笔退款
+    else if (act === "refundEntry") {
+      var srcId = ui._loadingEditId;
+      if (!srcId) { toast("没找到这笔"); return; }
+      var src = db.entries.filter(function (e) { return e.id === srcId; })[0];
+      if (!src) { toast("原账没了"); return; }
+      var defaultAmt = (src.cents / 100).toFixed(2);
+      var amt = parseFloat(prompt("退款金额（元）", defaultAmt));
+      if (!amt || amt <= 0) { toast("金额不对"); return; }
+      var refundCents = Math.round(amt * 100);
+      var tag = tagById(src.tagId) || db.tags[0];
+      var payload = {
+        id: "e_" + Date.now().toString(36) + Math.floor(Math.random() * 1000).toString(36),
+        flow: "in",
+        tagId: src.tagId,
+        walletId: src.walletId,
+        cents: refundCents,
+        memo: "退款：" + (src.memo || tag.name),
+        day: src.day,
+        at: Date.now(),
+        refundOf: srcId,
+        origin: "manual"
+      };
+      db.entries.unshift(payload);
+      save();
+      toast("已记退款 ¥" + amt);
+      vibrate(8);
+      location.hash = "#/book";
+    }
     else if (act === "key") keyInput(v);
     else if (act === "saveEntry") saveEntry(id || null);
     else if (act === "saveAndNew") saveEntry(null, true);
@@ -9230,10 +9506,96 @@
     // 2026-12-18 · F1/F2 入口
     else if (act === "goDivCal") { location.hash = "#/dividendcal"; }
     else if (act === "goDivProgress") { location.hash = "#/divprogress"; }
-    // 2026-12-19 · D1/B1/A5 入口
+    // 2026-12-20b · B4 分期/借贷
+    else if (act === "goInstallment") { location.hash = "#/installment"; }
+    // 2026-12-19 · D1/B1/A5 入口（2026-12-20b 补回）
     else if (act === "goCalendar") { location.hash = "#/calendar"; }
     else if (act === "goBudget") { location.hash = "#/budget"; }
     else if (act === "goRecur") { location.hash = "#/recur"; }
+    else if (act === "installmentNew") {
+      var name = prompt("分期名称（如：花呗 / 房贷 / 亲友借款）", "花呗分期");
+      if (!name) { toast("名称必填"); return; }
+      var per = parseFloat(prompt("每期金额（元）", "500"));
+      if (!per || per <= 0) { toast("金额不对"); return; }
+      var periods = parseInt(prompt("期数（如 12 = 12 个月）", "12"), 10);
+      if (!periods || periods <= 0) { toast("期数不对"); return; }
+      var startMonth = prompt("起始月（YYYY-MM）", ymd(new Date()).slice(0, 7));
+      if (!/^\d{4}-\d{2}$/.test(startMonth)) { toast("起始月格式不对"); return; }
+      var list = loadInstallments();
+      list.push({
+        id: "i_" + Date.now().toString(36),
+        name: name,
+        perCents: Math.round(per * 100),
+        periods: periods,
+        startMonth: startMonth,
+        _done: []
+      });
+      saveInstallments(list);
+      toast("已加分期");
+      render();
+    }
+    else if (act === "installmentDel") {
+      var iid = el.getAttribute("data-v");
+      var list2 = loadInstallments().filter(function (g) { return g.id !== iid; });
+      saveInstallments(list2);
+      toast("已删");
+      render();
+    }
+    else if (act === "installmentConfirmOk") {
+      var iid2 = el.getAttribute("data-v");
+      var list3 = loadInstallments();
+      var g = list3.filter(function (x) { return x.id === iid2; })[0];
+      if (!g) { toast("分期不在了"); return; }
+      var tag = db.tags.filter(function (t) { return t.flow === "out"; })[0] || db.tags[0];
+      var payload = {
+        id: "e_" + Date.now().toString(36) + Math.floor(Math.random() * 1000).toString(36),
+        flow: "out",
+        tagId: tag.id,
+        walletId: db.wallets[0] ? db.wallets[0].id : "w_pay",
+        cents: g.perCents,
+        memo: "分期：" + g.name,
+        day: ymd(new Date()),
+        at: Date.now(),
+        origin: "manual"
+      };
+      db.entries.unshift(payload);
+      g._done = g._done || [];
+      var todayYm = ymd(new Date()).slice(0, 7);
+      if (g._done.indexOf(todayYm) < 0) g._done.push(todayYm);
+      saveInstallments(list3);
+      save();
+      toast("已入账 ¥" + money(g.perCents));
+      vibrate(8);
+      render();
+    }
+    else if (act === "installmentConfirmNo") {
+      var iid3 = el.getAttribute("data-v");
+      var list4 = loadInstallments();
+      var g2 = list4.filter(function (x) { return x.id === iid3; })[0];
+      if (g2) {
+        g2._done = g2._done || [];
+        var todayYm2 = ymd(new Date()).slice(0, 7);
+        if (g2._done.indexOf(todayYm2) < 0) g2._done.push(todayYm2);
+        saveInstallments(list4);
+        toast("已忽略");
+        vibrate(8);
+        render();
+      }
+    }
+    // 2026-12-20b · A9 点概览小卡看明细（先简单跳到账单页让用户翻）
+    else if (act === "goClaimList") {
+      // 简单处理：弹个 toast 提示用户怎么找（详情做：用 viewSearch 过滤）
+      var claims = db.entries.filter(function (e) { return e.claim && e.claim.on && e.claim.status === "pending"; });
+      if (!claims.length) { toast("没有待报销"); return; }
+      reportSheet(
+        "待报销明细（" + claims.length + " 笔）",
+        "总额 ¥" + money(claims.reduce(function (a, e) { return a + e.cents; }, 0)),
+        claims.slice(0, 20).map(function (e) {
+          var t = tagById(e.tagId) || { name: "?" };
+          return e.day + " · " + (e.memo || t.name) + " · ¥" + money(e.cents);
+        })
+      );
+    }
     // 2026-12-19b · B3 存钱计划
     else if (act === "goSaving") { location.hash = "#/saving"; }
     else if (act === "savingNew") {
@@ -9727,6 +10089,9 @@
     var act = el.getAttribute && el.getAttribute("data-act");
     if (act === "setDay") ui.day = el.value;
     else if (act === "setMemo") ui.memo = el.value;
+    // 2026-12-20b · A9/A10 输入
+    else if (act === "setOrig") ui.origCents = el.value;
+    else if (act === "setFee") ui.fee = el.value;
     else if (act === "hCode") { ui.hCode = el.value; scheduleNameLookup(); searchStocks(el.value); }
     else if (act === "hName") ui.hName = el.value;
     else if (act === "hShares") { ui.hShares = el.value; paintHCalc(); }
