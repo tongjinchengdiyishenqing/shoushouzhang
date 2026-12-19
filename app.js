@@ -1062,6 +1062,9 @@
     // 2026-12-19 · C4 除权派息提醒条（在 pendingBar 上方）
     var divHintHtml = renderDividendHint();
 
+    // 2026-12-19b · A5 周期待确认条（在 pendingBar 上方）
+    var recurPendingHtml = renderRecurPending();
+
     // 2026-12-19 · D1/B1/A5 入口卡：账单页顶部加一排「日历/预算/周期」快捷入口
     var navRowHtml = '<div class="qk-wrap"><div class="qk-grid">' +
       '<div class="qk-cell" data-act="goCalendar"><span class="ic">📅</span><span class="nm">收支日历</span></div>' +
@@ -1070,7 +1073,7 @@
       '<div class="qk-cell" data-act="goEntry"><span class="ic">➕</span><span class="nm">记一笔</span></div>' +
     "</div></div>";
 
-    return head + divHintHtml + navRowHtml + pendingBar + qkHtml + chart + yearCard + listHtml;
+    return head + divHintHtml + recurPendingHtml + navRowHtml + pendingBar + qkHtml + chart + yearCard + listHtml;
   }
 
   function groupEntries(list) {
@@ -2582,6 +2585,44 @@
     return head + monthCard + catCard;
   }
 
+  /* ================= B3 · 存钱计划（2026-12-19b） =================
+     存钱目标列表：名称 + 目标金额 + 已存 + 进度条
+     点「存一笔」加金额。存 localStorage。 */
+  function loadSavings() {
+    try { return JSON.parse(localStorage.getItem("saving_v1") || "[]"); } catch (e) { return []; }
+  }
+  function saveSavings(l) { localStorage.setItem("saving_v1", JSON.stringify(l)); }
+
+  function viewSaving(params) {
+    var list = loadSavings() || [];
+    var head = '<div class="topbar">' +
+      '<div class="icon-btn" data-act="back"></div><h1>存钱计划</h1>' +
+      '<div class="icon-btn" data-act="savingNew">＋</div></div>';
+
+    if (!list.length) {
+      return head + '<div class="empty"><span class="big-emoji">🏦</span>还没有存钱目标。' +
+        '「存 1 万旅行基金」「存 5 万首付」这种长期目标，进度条会一直提醒你。' +
+        '<div class="empty-act" data-act="savingNew">新建目标 ›</div></div>';
+    }
+
+    var cards = list.map(function (g) {
+      var pct = g.target > 0 ? Math.min(100, (g.saved || 0) / g.target * 100) : 0;
+      var remain = Math.max(0, (g.target || 0) - (g.saved || 0));
+      return '<div class="dp-card">' +
+        '<div class="dp-cap"><span>' + esc(g.name) + '</span><span>' + pct.toFixed(0) + "%</span></div>" +
+        '<div class="dp-bar"><i style="width:' + pct + '%"></i></div>' +
+        '<div class="dp-num">已存 <b>¥' + money(g.saved || 0) + "</b> / 目标 <b>¥" + money(g.target) + "</b>" +
+        " · 还剩 <b>¥" + money(remain) + "</b></div>" +
+        '<div class="dp-section">' +
+          '<button class="qk-repeat" data-act="savingAdd" data-v="' + g.id + '">存一笔 +</button>' +
+          '<button class="qk-repeat" data-act="savingDel" data-v="' + g.id + '" style="margin-top:6px">🗑 删除</button>' +
+        "</div>" +
+      "</div>";
+    }).join("");
+
+    return head + cards;
+  }
+
   /* ================= A5 · 周期记账（2026-12-19） =================
      每月/每周自动生成「待确认」一条，点确认才入账。
      存 localStorage，到日子自动在账单页 pendingBar 生成。
@@ -2592,8 +2633,12 @@
   function saveRecurs(l) { localStorage.setItem("recur_v1", JSON.stringify(l)); }
 
   // 算今天该生成几条待确认（按月/周）
+  // 2026-12-19b 改：每月 r.day 大于当月天数时，用月末那天兜底（如 31 号 → 2 月 28 号）
   function recursDueToday() {
     var today = ymd(new Date());
+    var now = new Date();
+    var y = now.getFullYear(), m = now.getMonth();
+    var daysInCurMonth = new Date(y, m + 1, 0).getDate();
     var out = [];
     (loadRecurs() || []).forEach(function (r) {
       if (r.endDate && r.endDate < today) return;   // 已结束
@@ -2601,16 +2646,34 @@
       // 幂等：今天已生成过就跳过
       if (r._done && r._done.indexOf(today) >= 0) return;
       if (r.freq === "monthly") {
-        // 每月 r.day 号
+        // 每月 r.day 号；月小用月末那天兜底
         var dayOfMonth = Number(today.split("-")[2]);
-        if (dayOfMonth === Number(r.day)) out.push(r);
+        var targetDay = Math.min(Number(r.day) || 1, daysInCurMonth);
+        if (dayOfMonth === targetDay) out.push(r);
       } else if (r.freq === "weekly") {
         // 每周 r.wday（0=周日 ~ 6=周六）
-        var wd = new Date().getDay();
+        var wd = now.getDay();
         if (wd === Number(r.wday)) out.push(r);
       }
     });
     return out;
+  }
+
+  /* 2026-12-19b · A5 完整接通：把 today 命中的周期渲染成 pendingBar */
+  function renderRecurPending() {
+    var due = recursDueToday();
+    if (!due.length) return "";
+    return due.map(function (r) {
+      var t = tagById(r.tagId) || { name: "?" };
+      return '<div class="pending-bar recur-bar" data-rid="' + r.id + '">' +
+        '<i class="pb-dot"></i>' +
+        '<span>周期：' + esc(t.name) + " · ¥" + money(r.cents) + "</span>" +
+        '<span class="recur-actions">' +
+          '<em class="ok" data-act="recurConfirm" data-v="' + r.id + '">确认</em>' +
+          '<em class="no" data-act="recurIgnore" data-v="' + r.id + '">忽略</em>' +
+        "</span>" +
+      "</div>";
+    }).join("");
   }
 
   function viewRecur(params) {
@@ -2847,6 +2910,9 @@
           '<span class="hint">除权 / 派息哪天到 ›</span></div>' +
         '<div class="list-row" data-act="goDivProgress"><span>今年分红进度</span>' +
           '<span class="hint">已到账 ÷ 全年预计 ›</span></div>' +
+        // 2026-12-19b · B3 存钱计划入口
+        '<div class="list-row" data-act="goSaving"><span>存钱计划</span>' +
+          '<span class="hint">存 1 万旅行基金 · 进度条 ›</span></div>' +
         '<div class="list-row" data-act="goPlan"><span>分红复投测算</span>' +
           '<span class="hint">按持仓算哪年能覆盖生活费 ›</span></div>' +
         '<div class="list-row" data-act="goPickStrategy" data-v="dividend"><span>找吃分红的</span>' +
@@ -7413,6 +7479,8 @@
     else if (r.view === "calendar") body = viewCalendar(r.params);
     else if (r.view === "budget") body = viewBudget(r.params);
     else if (r.view === "recur") body = viewRecur(r.params);
+    // 2026-12-19b · B3 存钱计划
+    else if (r.view === "saving") body = viewSaving(r.params);
     else if (r.view === "config") body = viewConfig();
     else body = viewBook();
 
@@ -8820,6 +8888,41 @@
     else if (act === "goCalendar") { location.hash = "#/calendar"; }
     else if (act === "goBudget") { location.hash = "#/budget"; }
     else if (act === "goRecur") { location.hash = "#/recur"; }
+    // 2026-12-19b · B3 存钱计划
+    else if (act === "goSaving") { location.hash = "#/saving"; }
+    else if (act === "savingNew") {
+      var name = prompt("目标名称（如：旅行基金）", "旅行基金");
+      var target = parseFloat(prompt("目标金额（元）", "10000"));
+      if (!name || !target || target <= 0) { toast("名称和金额必填"); return; }
+      var list = loadSavings();
+      list.push({
+        id: "g_" + Date.now().toString(36),
+        name: name, target: Math.round(target * 100), saved: 0
+      });
+      saveSavings(list);
+      toast("已加目标");
+      render();
+    }
+    else if (act === "savingAdd") {
+      var gid = el.getAttribute("data-v");
+      var amt = parseFloat(prompt("这次存多少（元）", "100"));
+      if (!amt || amt <= 0) { toast("金额不对"); return; }
+      var list2 = loadSavings();
+      var g = list2.filter(function (x) { return x.id === gid; })[0];
+      if (!g) { toast("目标不在了"); return; }
+      g.saved = (g.saved || 0) + Math.round(amt * 100);
+      saveSavings(list2);
+      toast("已存 ¥" + amt);
+      vibrate(8);
+      render();
+    }
+    else if (act === "savingDel") {
+      var gid2 = el.getAttribute("data-v");
+      var list3 = loadSavings().filter(function (x) { return x.id !== gid2; });
+      saveSavings(list3);
+      toast("已删");
+      render();
+    }
     // 收支日历翻月 / 点日
     else if (act === "calPrevMonth") {
       var p = calState.month.split("-"); var pd = new Date(Number(p[0]), Number(p[1]) - 2, 1);
@@ -8873,6 +8976,48 @@
       saveRecurs(list2);
       toast("已删");
       render();
+    }
+    // 2026-12-19b · A5 确认/忽略周期待确认条目
+    else if (act === "recurConfirm") {
+      var rid2 = el.getAttribute("data-v");
+      var list3 = loadRecurs();
+      var r = list3.filter(function (x) { return x.id === rid2; })[0];
+      if (!r) { toast("周期不在了"); return; }
+      // 入账：写一条 entry 到 db.entries
+      var tag = tagById(r.tagId) || { id: r.tagId, flow: "out" };
+      var walletId = db.wallets[0] ? db.wallets[0].id : "w_pay";
+      var payload = {
+        id: "e_" + Date.now().toString(36) + Math.floor(Math.random() * 1000).toString(36),
+        flow: tag.flow || "out",
+        tagId: r.tagId,
+        walletId: walletId,
+        cents: r.cents,
+        memo: "周期：" + (tag.name || ""),
+        day: ymd(new Date()),
+        at: Date.now()
+      };
+      db.entries.unshift(payload);
+      // 幂等：把 today 写进 _done
+      r._done = r._done || [];
+      if (r._done.indexOf(ymd(new Date())) < 0) r._done.push(ymd(new Date()));
+      saveRecurs(list3);
+      save();
+      toast("已入账 ¥" + money(r.cents));
+      vibrate(8);
+      render();
+    }
+    else if (act === "recurIgnore") {
+      var rid3 = el.getAttribute("data-v");
+      var list4 = loadRecurs();
+      var r2 = list4.filter(function (x) { return x.id === rid3; })[0];
+      if (r2) {
+        r2._done = r2._done || [];
+        if (r2._done.indexOf(ymd(new Date())) < 0) r2._done.push(ymd(new Date()));
+        saveRecurs(list4);
+        toast("已忽略");
+        vibrate(8);
+        render();
+      }
     }
     // 分红日历翻月
     else if (act === "dcPrevMonth") {
