@@ -1,4 +1,4 @@
-// 随手账 Service Worker
+﻿// 随手账 Service Worker
 //
 // 策略（改了这里记得同步 CACHE_VERSION）：
 //   · 页面（导航请求）→ 网络优先，断网时回退缓存里的 index.html
@@ -7,7 +7,7 @@
 //     下次打开就是新的，既快又跟得上更新
 //   · 只处理同源 GET，不碰外部请求
 
-const CACHE_VERSION = 'suishouzhang-v143';
+const CACHE_VERSION = 'suishouzhang-v144';
 const CORE = [
   './',
   './index.html',
