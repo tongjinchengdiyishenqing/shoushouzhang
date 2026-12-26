@@ -4769,3 +4769,90 @@ html, body { overscroll-behavior-y: contain; }
   font-size: 12px;
   cursor: pointer;
 }
+
+/* ================= 2026-12-27 · 第三批 ================= */
+
+/* A6 · 语音记账按钮（备注行右侧） */
+.field-row .mic-btn {
+  flex: 0 0 auto;
+  width: 36px;
+  height: 36px;
+  margin-left: 8px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--surface);
+  color: var(--ink-2);
+  cursor: pointer;
+  transition: transform .1s;
+}
+.field-row .mic-btn:active { transform: scale(.94); }
+
+/* D3 · 自定义报表 */
+.rp-card { padding-bottom: 4px; }
+.rp-cap {
+  padding: 4px var(--pad) 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-3);
+}
+.rp-card .seg {
+  justify-content: flex-start;
+  gap: 18px;
+  padding: 0 var(--pad) 10px;
+}
+.rp-card .chips-scroll { padding: 0 var(--pad) 12px; }
+.rp-sum {
+  padding: 0 var(--pad) 10px;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+.rp-row {
+  display: grid;
+  grid-template-columns: 1fr 44px 92px 56px;
+  align-items: center;
+  gap: 8px;
+  padding: 10px var(--pad);
+  border-bottom: 1.5px solid var(--line);
+  font-size: 13.5px;
+  color: var(--ink-2);
+}
+.rp-row:last-child { border-bottom: none; }
+.rp-row.rp-head {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-3);
+}
+.rp-row > span:nth-child(2),
+.rp-row > span:nth-child(4) { text-align: right; }
+.rp-name {
+  color: var(--ink);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rp-amt {
+  text-align: right;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.rp-actions { padding: 12px var(--pad) 16px; }
+.rp-actions .qa-btn {
+  display: block;
+  text-align: center;
+  padding: 11px 14px;
+}
+
+/* D4 · 同环比 */
+.yoy-up {
+  font-style: normal;
+  font-weight: 600;
+  color: var(--neg);
+}
+.yoy-dn {
+  font-style: normal;
+  font-weight: 600;
+  color: var(--pos);
+}
