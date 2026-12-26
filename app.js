@@ -1273,6 +1273,17 @@
           : "") +
       "</div>";
 
+    // 2026-12-27 · A6 语音记账：浏览器不支持 / 已被拒绝权限就彻底不显示
+    var _SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    var micHtml = (_SR && !ui.voiceOff)
+      ? '<span class="mic-btn" data-act="voiceEntry" aria-label="语音记账">' +
+          '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" ' +
+            'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+            '<rect x="9" y="3" width="6" height="11" rx="3"/>' +
+            '<path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/>' +
+          "</svg></span>"
+      : "";
+
     var meta =
       '<div class="card">' +
         '<div class="field-row"><label>日期</label>' +
@@ -1280,7 +1291,8 @@
           '<span class="day-quick" data-act="dayOffset" data-v="1">昨天</span>' +
           '<span class="day-quick" data-act="dayOffset" data-v="2">前天</span>' +
         "</div>" +
-        '<div class="field-row"><label>备注</label><input type="text" data-act="setMemo" placeholder="写点什么" value="' + esc(ui.memo) + '"></div>' +
+        '<div class="field-row"><label>备注</label><input type="text" data-act="setMemo" placeholder="写点什么" value="' + esc(ui.memo) + '">' +
+          micHtml + "</div>" +
         // 2026-12-20b · A9 可报销开关（只对支出有意义）
         (ui.flow === "out"
           ? '<div class="field-row"><label>可报销</label>' +
@@ -1650,6 +1662,11 @@
       stack +
       '<div class="as-sec">' +
         statsBlock() +
+      "</div>" +
+      // 2026-12-27 · D3 报表入口
+      '<div class="card ov-card"><div class="card-title">报表</div>' +
+        '<div class="list-row" data-act="goReport"><span>自定义报表</span>' +
+          '<span class="hint">按时间 / 账户 / 分类筛选，可导出 CSV ›</span></div>' +
       "</div>" +
       '<div class="card ov-card"><div class="card-title">账户</div>' + rows +
         (anyNeg
@@ -5301,6 +5318,197 @@
     return { inc: inc, out: out, div: div, top3: top3 };
   }
 
+  // 某一年的支出按分类汇总（名字 → 分），D4 分类同比用
+  function tagSpendOfYear(yearKey) {
+    var m = {};
+    (db.entries || []).forEach(function (e) {
+      if (!e || !e.day || e.flow !== "out") return;
+      if (String(e.day).slice(0, 4) !== yearKey) return;
+      var t = tagById(e.tagId);
+      var name = t ? t.name : "未分类";
+      m[name] = (m[name] || 0) + (e.cents || 0);
+    });
+    return m;
+  }
+
+  /* ================= D3 · 自定义报表（2026-12-27） =================
+     统计页 →「报表」：按时间 / 账户 / 分类 / 收支配筛选，
+     按分类 / 账户 / 月分组，输出 笔数 / 金额 / 占比，可导出 CSV。
+     只读 db.entries，老数据缺字段当无。 */
+  function rpState() {
+    if (!ui.rp) {
+      var n = new Date();
+      ui.rp = {
+        range: "month",
+        from: ymd(new Date(n.getFullYear(), n.getMonth(), 1)),
+        to: ymd(new Date(n.getFullYear(), n.getMonth() + 1, 0)),
+        wallet: "",
+        tag: "",
+        flow: "out",
+        group: "tag"
+      };
+    }
+    return ui.rp;
+  }
+
+  function rpRange() {
+    var st = rpState();
+    var n = new Date();
+    if (st.range === "year") {
+      return { from: n.getFullYear() + "-01-01", to: n.getFullYear() + "-12-31" };
+    }
+    if (st.range === "custom") {
+      return { from: st.from || "0000-01-01", to: st.to || "9999-12-31" };
+    }
+    return {
+      from: ymd(new Date(n.getFullYear(), n.getMonth(), 1)),
+      to: ymd(new Date(n.getFullYear(), n.getMonth() + 1, 0))
+    };
+  }
+
+  function rpRows() {
+    var st = rpState();
+    var rg = rpRange();
+    var map = {}, order = [], total = 0, count = 0;
+    (db.entries || []).forEach(function (e) {
+      if (!e || !e.day) return;
+      if (e.flow !== st.flow) return;
+      if (e.day < rg.from || e.day > rg.to) return;
+      if (st.wallet && e.walletId !== st.wallet) return;
+      if (st.tag && e.tagId !== st.tag) return;
+      var key, name;
+      if (st.group === "wallet") {
+        key = e.walletId || "";
+        var w = db.wallets.filter(function (x) { return x.id === key; })[0];
+        name = w ? w.name : "未指定账户";
+      } else if (st.group === "month") {
+        key = String(e.day).slice(0, 7);
+        name = key;
+      } else {
+        key = e.tagId || "";
+        var t = tagById(key);
+        name = t ? t.name : "未分类";
+      }
+      if (!map[key]) { map[key] = { key: key, name: name, count: 0, cents: 0 }; order.push(key); }
+      map[key].count++;
+      map[key].cents += (e.cents || 0);
+      total += (e.cents || 0);
+      count++;
+    });
+    var rows = order.map(function (k) { return map[k]; });
+    rows.sort(function (a, b) { return b.cents - a.cents; });
+    return { rows: rows, total: total, count: count };
+  }
+
+  function viewReport() {
+    var st = rpState();
+    var rg = rpRange();
+    var data = rpRows();
+
+    function segItem(act, val, label, on) {
+      return '<button class="' + (on ? "on" : "") + '" data-act="' + act +
+        '" data-v="' + esc(val) + '">' + label + "</button>";
+    }
+
+    var rangeSeg = '<div class="seg">' +
+      segItem("rpRange", "month", "本月", st.range === "month") +
+      segItem("rpRange", "year", "今年", st.range === "year") +
+      segItem("rpRange", "custom", "自定义", st.range === "custom") +
+      "</div>";
+
+    var customBox = st.range === "custom"
+      ? '<div class="card"><div class="field-row"><label>开始</label>' +
+          '<input type="date" data-act="rpFrom" value="' + esc(st.from) + '"></div>' +
+          '<div class="field-row"><label>结束</label>' +
+          '<input type="date" data-act="rpTo" value="' + esc(st.to) + '"></div></div>'
+      : "";
+
+    var flowSeg = '<div class="seg">' +
+      segItem("rpFlow", "out", "支出", st.flow === "out") +
+      segItem("rpFlow", "in", "收入", st.flow === "in") +
+      "</div>";
+
+    var groupSeg = '<div class="seg">' +
+      segItem("rpGroup", "tag", "按分类", st.group === "tag") +
+      segItem("rpGroup", "wallet", "按账户", st.group === "wallet") +
+      segItem("rpGroup", "month", "按月", st.group === "month") +
+      "</div>";
+
+    var walChips = '<div class="chips-scroll">' +
+      '<div class="chip ' + (st.wallet ? "" : "on") + '" data-act="rpWallet" data-v="">全部账户</div>' +
+      db.wallets.map(function (w) {
+        return '<div class="chip ' + (st.wallet === w.id ? "on" : "") +
+          '" data-act="rpWallet" data-v="' + esc(w.id) + '">' + esc(w.name) + "</div>";
+      }).join("") +
+      "</div>";
+
+    var tagChips = '<div class="chips-scroll">' +
+      '<div class="chip ' + (st.tag ? "" : "on") + '" data-act="rpTag" data-v="">全部' +
+        (st.flow === "in" ? "收入" : "支出") + "分类</div>" +
+      db.tags.filter(function (t) { return t.flow === st.flow; }).map(function (t) {
+        return '<div class="chip ' + (st.tag === t.id ? "on" : "") +
+          '" data-act="rpTag" data-v="' + esc(t.id) + '">' + esc(t.name) + "</div>";
+      }).join("") +
+      "</div>";
+
+    var head = '<div class="rp-row rp-head"><span>' +
+      (st.group === "wallet" ? "账户" : st.group === "month" ? "月份" : "分类") +
+      "</span><span>笔数</span><span>金额</span><span>占比</span></div>";
+
+    var bodyRows = data.rows.length
+      ? data.rows.map(function (r) {
+          var pct = data.total > 0 ? (r.cents / data.total * 100) : 0;
+          return '<div class="rp-row"><span class="rp-name">' + esc(r.name) + "</span>" +
+            "<span>" + r.count + "</span>" +
+            '<span class="rp-amt">¥' + money(r.cents) + "</span>" +
+            "<span>" + pct.toFixed(1) + "%</span></div>";
+        }).join("")
+      : '<div class="empty">这个范围里没有' + (st.flow === "in" ? "收入" : "支出") + "记录</div>";
+
+    return (
+      '<div class="topbar"><div class="icon-btn" data-act="back">‹</div><h1>报表</h1><div class="icon-btn"></div></div>' +
+      rangeSeg + customBox +
+      '<div class="card rp-card"><div class="card-title">筛选</div>' +
+        '<div class="rp-cap">类型</div>' + flowSeg +
+        '<div class="rp-cap">分组维度</div>' + groupSeg +
+        '<div class="rp-cap">账户</div>' + walChips +
+        '<div class="rp-cap">分类</div>' + tagChips +
+      "</div>" +
+      '<div class="card rp-card"><div class="card-title">' + esc(rg.from) + " ~ " + esc(rg.to) + "</div>" +
+        '<div class="rp-sum">共 <b>' + data.count + "</b> 笔 · 合计 <b>¥" + money(data.total) + "</b></div>" +
+        head + bodyRows +
+        '<div class="rp-actions"><div class="qa-btn" data-act="rpExport">导出 CSV</div></div>' +
+      "</div>"
+    );
+  }
+
+  function rpExportCsv() {
+    var st = rpState();
+    var rg = rpRange();
+    var data = rpRows();
+    var head = [
+      st.group === "wallet" ? "账户" : st.group === "month" ? "月份" : "分类",
+      "笔数", "金额(元)", "占比(%)"
+    ];
+    var lines = [head.join(",")];
+    data.rows.forEach(function (r) {
+      var pct = data.total > 0 ? (r.cents / data.total * 100) : 0;
+      lines.push([csvCell(r.name), r.count, (r.cents / 100).toFixed(2), pct.toFixed(1)].join(","));
+    });
+    lines.push([csvCell("合计"), data.count, (data.total / 100).toFixed(2), "100.0"].join(","));
+    var csv = "\ufeff" + lines.join("\r\n");
+    var blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement("a");
+    a.href = url;
+    a.download = "报表_" + rg.from + "_" + rg.to + "_" + (st.flow === "in" ? "收入" : "支出") + ".csv";
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
+    toast("已导出 CSV");
+  }
+
   function viewOverview() {
     // 2026-12-20b · A9 概览小卡：已垫付未报销总额
     var pendingClaim = 0;
@@ -5459,6 +5667,69 @@
           cmpRow +
           '<div style="margin:6px 0;font-size:11px;color:var(--txt-dim)">支出 Top3 分类</div>' +
           outPctRow +
+        "</div>";
+      })() +
+      // 2026-12-27 · D4 趋势 / 同环比
+      (function () {
+        var mp2 = ui.month.split("-");
+        var pD = new Date(Number(mp2[0]), Number(mp2[1]) - 2, 1);
+        var prevMKey = pD.getFullYear() + "-" + pad(pD.getMonth() + 1);
+        var prevYear = String(Number(yearKey) - 1);
+        var curM = summarize(ui.month).out;
+        var prevM = summarize(prevMKey).out;
+        var momTxt = " —", momCls = "";
+        if (prevM > 0 && curM > 0) {
+          var rm = (curM - prevM) / prevM * 100;
+          momTxt = (rm >= 0 ? " ↑" : " ↓") + Math.abs(rm).toFixed(0) + "%";
+          // 支出涨了是坏消息（红），降了是好消息（绿）
+          momCls = rm >= 0 ? "yoy-up" : "yoy-dn";
+        }
+        var curY = yearStats(yearKey).out;
+        var prevY = yearStats(prevYear).out;
+        var yearRow = "";
+        if (prevY > 0) {
+          var ry = (curY - prevY) / prevY * 100;
+          if (isFinite(ry)) {
+            yearRow = '<div class="list-row"><span>' + yearKey + " 年支出 vs " + prevYear + " 年</span>" +
+              '<span class="hint">¥' + money(curY) + ' <em class="' + (ry >= 0 ? "yoy-up" : "yoy-dn") + '">' +
+              (ry >= 0 ? "↑" : "↓") + Math.abs(ry).toFixed(0) + "%</em></span></div>";
+          }
+        }
+        var curMap = tagSpendOfYear(yearKey);
+        var prevMap = tagSpendOfYear(prevYear);
+        var deltas = Object.keys(curMap).map(function (n) {
+          var c = curMap[n], p = prevMap[n] || 0;
+          return { name: n, d: c - p, pct: p > 0 ? (c - p) / p * 100 : null };
+        });
+        var ups = deltas.filter(function (x) { return x.d > 0; })
+          .sort(function (a, b) { return b.d - a.d; }).slice(0, 3);
+        var downs = deltas.filter(function (x) { return x.d < 0; })
+          .sort(function (a, b) { return a.d - b.d; }).slice(0, 3);
+        function deltaRow(x, up) {
+          var pctTxt = x.pct == null
+            ? "新增"
+            : (isFinite(x.pct) ? Math.abs(x.pct).toFixed(0) + "%" : "—");
+          return '<div class="list-row"><span>' + esc(x.name) + "</span>" +
+            '<span class="hint">' + (up ? "+" : "−") + "¥" + money(Math.abs(x.d)) +
+            ' <em class="' + (up ? "yoy-up" : "yoy-dn") + '">' + (up ? "↑" : "↓") + pctTxt + "</em></span></div>";
+        }
+        var topTxt;
+        if (!prevY) {
+          topTxt = '<div class="list-row"><span>分类同比</span><span class="hint">—（去年没数据）</span></div>';
+        } else if (!ups.length && !downs.length) {
+          topTxt = '<div class="list-row"><span>分类同比</span><span class="hint">—</span></div>';
+        } else {
+          topTxt = ups.map(function (x) { return deltaRow(x, true); }).join("") +
+            downs.map(function (x) { return deltaRow(x, false); }).join("");
+        }
+        return '<div class="card ov-card"><div class="card-title">趋势 · 同环比</div>' +
+          '<div class="list-row"><span>本月支出 vs 上月</span>' +
+            '<span class="hint">¥' + money(curM) +
+              (momCls ? ' <em class="' + momCls + '">' + momTxt.trim() + "</em>" : momTxt) +
+            "</span></div>" +
+          yearRow +
+          '<div style="margin:6px 0;font-size:11px;color:var(--txt-dim)">分类同比 Top3</div>' +
+          topTxt +
         "</div>";
       })() +
       '<div class="card ov-card"><div class="card-title">持仓</div>' +
@@ -7674,6 +7945,7 @@
   VIEW_PARENT.pick = "invest";           // 选股退回投资页
   VIEW_PARENT.compound = "invest";       // 复利计算器退回投资页
   VIEW_PARENT.stats = "assets";          // 老链接 #/stats
+  VIEW_PARENT.report = "assets";         // 2026-12-27 · D3 报表退回统计页
   VIEW_PARENT.entry = "book";            // 记一笔退回账本
 
   /* 记「这一页是从哪页进来的」：返回时优先回那一页。
@@ -7821,6 +8093,8 @@
     else if (r.view === "saving") body = viewSaving(r.params);
     // 2026-12-20b · B4 分期/借贷
     else if (r.view === "installment") body = viewInstallment(r.params);
+    // 2026-12-27 · D3 自定义报表
+    else if (r.view === "report") body = viewReport(r.params);
     else if (r.view === "config") body = viewConfig();
     else body = viewBook();
 
@@ -7843,7 +8117,7 @@
     var isEntry = r.view === "entry";
     // 持仓 / 财务全景是从「资产」进的二级页，底部 tab 仍高亮资产，避免全暗
     // 老链接 #/stats 也高亮「统计」所在的资产页
-    var activeKey = (r.view === "stats" || r.view === "wallet") ? "assets"
+    var activeKey = (r.view === "stats" || r.view === "wallet" || r.view === "report") ? "assets"
       : (r.view === "invest" || r.view === "compound") ? "invest"
       : (r.view === "pick" || r.view === "holdings" || r.view === "holdingnew" || r.view === "holdingedit" ||
          r.view === "overview" || r.view === "stock" || r.view === "plan") ? "assets"
@@ -8593,6 +8867,77 @@
       }
     }
     return null;
+  }
+
+  /* ================= A6 · 语音记账（2026-12-27） =================
+     用 Web Speech API 把「早饭 12」变成金额 + 备注 + 分类。
+     不支持 / 没权限就藏按钮，不弹任何提示；识别失败只 toast 一句。 */
+  function parseVoiceText(text) {
+    var raw = String(text || "").trim();
+    if (!raw) return null;
+    var nums = raw.match(/\d+(?:\.\d{1,2})?/g);
+    var cents = 0;
+    if (nums && nums.length) {
+      var v = parseFloat(nums[nums.length - 1]);
+      if (isFinite(v) && v > 0) cents = Math.round(v * 100);
+    }
+    var words = raw
+      .replace(/[0-9.]+/g, " ")
+      .replace(/元|块钱|块|毛|角|整|一共|总共|花了|花|付了|付|消费|支付|买了|买|大概|大约|没花|钱/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    return { cents: cents, words: words, raw: raw };
+  }
+
+  function startVoiceEntry() {
+    var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) { ui.voiceOff = true; render(); return; }
+    if (ui._voiceRec) {                      // 再点一次 = 停
+      try { ui._voiceRec.stop(); } catch (e) {}
+      return;
+    }
+    var rec = new SR();
+    rec.lang = "zh-CN";
+    rec.interimResults = false;
+    rec.maxAlternatives = 1;
+    ui._voiceRec = rec;
+    rec.onresult = function (ev) {
+      var txt = "";
+      try {
+        txt = (ev.results && ev.results[0] && ev.results[0][0] &&
+          ev.results[0][0].transcript) || "";
+      } catch (e) {}
+      var r = parseVoiceText(txt);
+      if (!r) { toast("没听清"); return; }
+      var tag = guessTag(r.words || txt);
+      // 既没金额也没认出分类，别把一句废话填进备注
+      if (!r.cents && !tag) { toast("没听清"); return; }
+      if (r.cents > 0) ui.draft = (r.cents / 100).toFixed(2);
+      if (r.words) ui.memo = r.words;
+      if (tag) { ui.tagId = tag.id; ui.flow = tag.flow; }
+      toast(txt ? "听到「" + txt + "」，看一眼再记下" : "没听清");
+      render();
+    };
+    rec.onerror = function (ev) {
+      ui._voiceRec = null;
+      var err = (ev && ev.error) || "";
+      // 没权限 / 服务不可用：藏掉按钮，不打扰
+      if (err === "not-allowed" || err === "service-not-allowed") {
+        ui.voiceOff = true;
+        render();
+        return;
+      }
+      if (err === "no-speech" || err === "audio-capture") toast("没听清");
+    };
+    rec.onend = function () { ui._voiceRec = null; };
+    try {
+      rec.start();
+      toast("说吧，比如「早饭 12」");
+    } catch (e) {
+      ui._voiceRec = null;
+      ui.voiceOff = true;
+      render();
+    }
   }
 
   function importBillCsv() {
@@ -9598,6 +9943,19 @@
     }
     // 2026-12-19b · B3 存钱计划
     else if (act === "goSaving") { location.hash = "#/saving"; }
+    // 2026-12-27 · D3 报表 / A6 语音记账
+    else if (act === "goReport") { location.hash = "#/report"; }
+    else if (act === "rpRange") { rpState().range = el.getAttribute("data-v") || "month"; render(); }
+    else if (act === "rpFlow") {
+      rpState().flow = el.getAttribute("data-v") === "in" ? "in" : "out";
+      rpState().tag = "";   // 分类列表跟着 flow 换，旧 tag 会失效
+      render();
+    }
+    else if (act === "rpGroup") { rpState().group = el.getAttribute("data-v") || "tag"; render(); }
+    else if (act === "rpWallet") { rpState().wallet = el.getAttribute("data-v") || ""; render(); }
+    else if (act === "rpTag") { rpState().tag = el.getAttribute("data-v") || ""; render(); }
+    else if (act === "rpExport") { rpExportCsv(); }
+    else if (act === "voiceEntry") { startVoiceEntry(); }
     else if (act === "savingNew") {
       var name = prompt("目标名称（如：旅行基金）", "旅行基金");
       var target = parseFloat(prompt("目标金额（元）", "10000"));
@@ -10133,6 +10491,9 @@
     var el = ev.target;
     var act = el.getAttribute && el.getAttribute("data-act");
     if (act === "sdWallet") { stockState().walletId = el.value; return; }
+    // 2026-12-27 · D3 自定义起止日
+    if (act === "rpFrom") { rpState().from = el.value; rpState().range = "custom"; render(); return; }
+    if (act === "rpTo") { rpState().to = el.value; rpState().range = "custom"; render(); return; }
   });
 
   window.addEventListener("hashchange", function () { ui._loaded = false; render(); });
