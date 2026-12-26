@@ -1,7 +1,7 @@
 {
-  "versionCode": 14,
-  "versionName": "1.11.0",
+  "versionCode": 15,
+  "versionName": "1.12.0",
   "apk": "changliu-collector-1.8.apk",
-  "at": "2026-12-20",
-  "notes": "A9 报销/垫付（claim 字段+角标+概览小卡）/ A10 退款+原价+手续费（净额统计）/ B4 分期借贷（#/installment）。"
+  "at": "2026-12-27",
+  "notes": "第三批：D3 自定义报表（#/report，可筛选+导出 CSV）/ D4 趋势同环比（本月vs上月、今年vs去年、分类Top3）/ A6 语音记账（Web Speech，不支持自动隐藏）。"
 }
